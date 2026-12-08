@@ -105,7 +105,6 @@ class SettingsRepository(context: Context) {
     private val prefs = context.getSharedPreferences("watch_gyro_touchpad_prefs", Context.MODE_PRIVATE)
 
     fun load(defaultMode: TransportMode = TransportMode.BLUETOOTH_HID): TouchpadSettings {
-        val mode = enumOrDefault(prefs.getString(KEY_TRANSPORT_MODE, defaultMode.name), defaultMode)
         val vib = enumOrDefault(prefs.getString(KEY_VIBRATION_LEVEL, VibrationLevel.MEDIUM.name), VibrationLevel.MEDIUM)
         val volMode = enumOrDefault(prefs.getString(KEY_VOLUME_KEY_MODE, VolumeKeyMode.PC_VOLUME.name), VolumeKeyMode.PC_VOLUME)
         val devType = enumOrDefault(prefs.getString(KEY_HID_DEVICE_TYPE, HidDeviceType.COMBO_KB_MOUSE.name), HidDeviceType.COMBO_KB_MOUSE)
@@ -129,7 +128,7 @@ class SettingsRepository(context: Context) {
             biasX = prefs.getFloat(KEY_BIAS_X, 0f),
             biasY = prefs.getFloat(KEY_BIAS_Y, 0f),
             biasZ = prefs.getFloat(KEY_BIAS_Z, 0f),
-            transportMode = mode,
+            transportMode = TransportMode.BLUETOOTH_HID,
             vibrationLevel = vib,
             keySoundEnabled = prefs.getBoolean(KEY_SOUND_ENABLED, false),
             pauseGyroWhileTyping = prefs.getBoolean(KEY_PAUSE_GYRO_TYPING, true),

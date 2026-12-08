@@ -125,8 +125,6 @@ class MainActivity : Activity() {
     private lateinit var btHistoryListLayout: LinearLayout
     private lateinit var btPairedListLayout: LinearLayout
     private lateinit var btScannedListLayout: LinearLayout
-    private lateinit var btModeBleBtn: TextView
-    private lateinit var btModeClassicBtn: TextView
 
     // 横屏状态记录（手机端键盘/手柄支持一键横屏与全屏手柄）
     private var isLandscapeRequested = false
@@ -160,8 +158,6 @@ class MainActivity : Activity() {
     private lateinit var touchpadStatusLabel: TextView
 
     // Settings UI refs
-    private lateinit var modeBleBtn: TextView
-    private lateinit var modeBtBtn: TextView
     private lateinit var sensitivityValueText: TextView
     private lateinit var sensitivitySeekBar: SeekBar
     private lateinit var antiShakeValueText: TextView
@@ -207,6 +203,7 @@ class MainActivity : Activity() {
             onConnectedHostChanged = { addr, name, majorClass ->
                 if (addr.isNotBlank()) {
                     settingsRepository.recordBtHistory(addr, name, majorClass)
+                    hidMouseManager.autoConnectAddress = addr
                     if (addr != settings.lastBtAddress) {
                         updateSettings(settings.copy(lastBtAddress = addr))
                     }
@@ -471,7 +468,6 @@ class MainActivity : Activity() {
 
         if (page == ScreenPage.BT_SCAN) {
             hidMouseManager.refreshPairedHosts()
-            syncBtModePills()
             syncDeviceTypeUi()
             refreshBtScanSections()
         } else if (page == ScreenPage.DEVICE_TYPE) {
@@ -607,7 +603,7 @@ class MainActivity : Activity() {
                 when (hidMouseManager.currentState) {
                     is HidConnectionState.PermissionRequired -> requestBluetoothPermissionsIfNeeded()
                     is HidConnectionState.Connected -> hidMouseManager.disconnect()
-                    is HidConnectionState.Unsupported -> switchTransportMode(TransportMode.BLE_HID)
+                    is HidConnectionState.Unsupported -> showBtHelpDialog()
                     else -> {
                         hidMouseManager.start()
                         hidMouseManager.refreshPairedHosts()
@@ -830,13 +826,7 @@ class MainActivity : Activity() {
             setTextColor(COLOR_ACCENT_CYAN)
             textSize = 11f
             setPadding(dp(8), dp(3), dp(8), dp(3))
-            setOnClickListener {
-                val next = when (settings.transportMode) {
-                    TransportMode.BLE_HID -> TransportMode.BLUETOOTH_HID
-                    TransportMode.BLUETOOTH_HID -> TransportMode.BLE_HID
-                }
-                switchTransportMode(next)
-            }
+            setOnClickListener { switchTo(ScreenPage.BT_SCAN) }
         }
         container.addView(modeQuickSwitchBtn)
 
@@ -1252,39 +1242,6 @@ class MainActivity : Activity() {
         container.addView(connCard)
         container.addView(spacer(10))
 
-        // 模式快速切换条
-        val modeCard = buildCard()
-        val modeRow = buildRow()
-        btModeClassicBtn = TextView(this).apply {
-            text = "经典HID"
-            textSize = if (isWatch) 11f else 13f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) }
-            setOnClickListener {
-                switchTransportMode(TransportMode.BLUETOOTH_HID)
-                syncBtModePills()
-            }
-        }
-        btModeBleBtn = TextView(this).apply {
-            text = "BLE鼠标"
-            textSize = if (isWatch) 11f else 13f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
-                marginStart = dp(4)
-            }
-            setOnClickListener {
-                switchTransportMode(TransportMode.BLE_HID)
-                syncBtModePills()
-            }
-        }
-        modeRow.addView(btModeClassicBtn)
-        modeRow.addView(btModeBleBtn)
-        modeCard.addView(modeRow)
-        container.addView(modeCard)
-        container.addView(spacer(10))
-
         // 操作栏：扫描附近设备 + 可被发现 + 系统蓝牙
         val actionRow = buildRow()
         btScanBtn = TextView(this).apply {
@@ -1298,7 +1255,6 @@ class MainActivity : Activity() {
             setOnClickListener {
                 if (settings.transportMode != TransportMode.BLUETOOTH_HID) {
                     switchTransportMode(TransportMode.BLUETOOTH_HID)
-                    syncBtModePills()
                 }
                 if (hidMouseManager.hasScanPermission()) {
                     if (btScanBtn.text.toString().contains("停止")) {
@@ -1589,7 +1545,7 @@ class MainActivity : Activity() {
                     "2、已配对但点击电脑无法连接？\n" +
                     "如果电脑曾配对过其他遥控应用或切换过设备类型，请进入手机和电脑的系统蓝牙设置中「取消配对/删除设备」，再重新配对。\n\n" +
                     "3、手机/手表提示不支持经典 HID 怎么办？\n" +
-                    "可切换到顶部「BLE鼠标」通过低功耗蓝牙外设广播连接电脑或手机。"
+                    "此设备无法作为经典蓝牙键鼠连接。"
             )
             .setPositiveButton("我知道了", null)
             .show()
@@ -1656,7 +1612,6 @@ class MainActivity : Activity() {
                         onClick = {
                             if (settings.transportMode != TransportMode.BLUETOOTH_HID) {
                                 switchTransportMode(TransportMode.BLUETOOTH_HID)
-                                syncBtModePills()
                             }
                             if (isBtConnected && host.address.equals(connectedAddr, ignoreCase = true)) {
                                 hidMouseManager.disconnect()
@@ -1704,7 +1659,6 @@ class MainActivity : Activity() {
                         onClick = {
                             if (settings.transportMode != TransportMode.BLUETOOTH_HID) {
                                 switchTransportMode(TransportMode.BLUETOOTH_HID)
-                                syncBtModePills()
                             }
                             if (isBtConnected && host.address.equals(connectedAddr, ignoreCase = true)) {
                                 hidMouseManager.disconnect()
@@ -1743,7 +1697,6 @@ class MainActivity : Activity() {
                         onClick = {
                             if (settings.transportMode != TransportMode.BLUETOOTH_HID) {
                                 switchTransportMode(TransportMode.BLUETOOTH_HID)
-                                syncBtModePills()
                             }
                             hidMouseManager.pairAndConnect(d.device)
                         }
@@ -1829,15 +1782,6 @@ class MainActivity : Activity() {
         else -> "[蓝牙]" to "蓝牙设备"
     }
 
-    private fun syncBtModePills() {
-        if (!this::btModeClassicBtn.isInitialized) return
-        val m = settings.transportMode
-        btModeClassicBtn.background = pillDrawable(if (m == TransportMode.BLUETOOTH_HID) COLOR_ACCENT_CYAN else COLOR_SURFACE_VARIANT, dp(16))
-        btModeClassicBtn.setTextColor(if (m == TransportMode.BLUETOOTH_HID) Color.parseColor("#001E2B") else COLOR_TEXT_SECONDARY)
-
-        btModeBleBtn.background = pillDrawable(if (m == TransportMode.BLE_HID) COLOR_ACCENT_CYAN else COLOR_SURFACE_VARIANT, dp(16))
-        btModeBleBtn.setTextColor(if (m == TransportMode.BLE_HID) Color.parseColor("#001E2B") else COLOR_TEXT_SECONDARY)
-    }
 
     // ==================== 设置界面（五大分类折叠卡片） ====================
     private var returnToSettingsMenu: (() -> Unit)? = null
@@ -2057,30 +2001,9 @@ class MainActivity : Activity() {
         addCategorySection(
             icon = "🔵",
             title = "蓝牙与连接",
-            subtitle = "连接模式 · 蓝牙扫描 · 模拟设备类型",
+            subtitle = "已配对设备 · 添加设备 · 模拟设备类型",
             accentColor = COLOR_ACCENT_CYAN
         ) { sec ->
-            val modeRow = buildRow()
-            modeBleBtn = TextView(this).apply {
-                text = "BLE鼠标"
-                textSize = if (isWatch) 11f else 13f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(3) }
-                setOnClickListener { switchTransportMode(TransportMode.BLE_HID) }
-            }
-            modeBtBtn = TextView(this).apply {
-                text = "经典HID"
-                textSize = if (isWatch) 11f else 13f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginStart = dp(3) }
-                setOnClickListener { switchTransportMode(TransportMode.BLUETOOTH_HID) }
-            }
-            modeRow.addView(modeBleBtn)
-            modeRow.addView(modeBtBtn)
-            sec.addView(modeRow)
-
             if (!isWatch) {
                 sec.addView(spacer(8))
                 sec.addView(TextView(this).apply {
@@ -2578,21 +2501,6 @@ class MainActivity : Activity() {
     }
 
     private fun syncSettingsToUi() {
-        val m = settings.transportMode
-        modeBleBtn.background = if (m == TransportMode.BLE_HID) {
-            UiTheme.segmentedActiveDrawable(dp(17).toFloat())
-        } else {
-            pillDrawable(COLOR_SURFACE_VARIANT, dp(17))
-        }
-        modeBleBtn.setTextColor(if (m == TransportMode.BLE_HID) (if (UiTheme.isGlassActive) UiTheme.accentText() else Color.parseColor("#001E2B")) else COLOR_TEXT_SECONDARY)
-
-        modeBtBtn.background = if (m == TransportMode.BLUETOOTH_HID) {
-            UiTheme.segmentedActiveDrawable(dp(17).toFloat())
-        } else {
-            pillDrawable(COLOR_SURFACE_VARIANT, dp(17))
-        }
-        modeBtBtn.setTextColor(if (m == TransportMode.BLUETOOTH_HID) (if (UiTheme.isGlassActive) UiTheme.accentText() else Color.parseColor("#001E2B")) else COLOR_TEXT_SECONDARY)
-
         sensitivityValueText.text = String.format("%.1fx", settings.sensitivity)
         sensitivitySeekBar.progress = (((settings.sensitivity * 10f).roundToInt() - 2) / 2).coerceIn(0, 49)
 
@@ -2698,7 +2606,7 @@ class MainActivity : Activity() {
                 pairedSectionLayout.visibility = View.GONE
             }
             TransportMode.BLUETOOTH_HID -> {
-                modeQuickSwitchBtn.text = "模式：经典蓝牙 (${typeShort}) [切换]"
+                modeQuickSwitchBtn.text = "经典 HID · ${typeShort} ›"
                 val state = hidMouseManager.currentState
                 val (color, label, subLabel) = when (state) {
                     is HidConnectionState.Connected -> Triple(

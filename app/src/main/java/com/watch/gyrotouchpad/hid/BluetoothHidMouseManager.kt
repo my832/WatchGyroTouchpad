@@ -480,16 +480,16 @@ class BluetoothHidMouseManager(
     private fun tryAutoConnectLast() {
         if (triedAutoConnect) return
         val addr = autoConnectAddress.trim()
-        if (addr.isEmpty()) return
-        triedAutoConnect = true
         val match = pairedHosts.firstOrNull { it.address.equals(addr, ignoreCase = true) }
-        if (match != null) {
-            mainHandler.postDelayed({
-                if (connectedHost == null) {
-                    connectDevice(match.device)
-                }
-            }, 350L)
-        }
+            ?: pairedHosts.filter { it.majorClass == BluetoothClass.Device.Major.COMPUTER }.singleOrNull()
+            ?: return
+        triedAutoConnect = true
+        mainHandler.postDelayed({
+            if (isAppRegistered && connectedHost == null && connectingDeviceAddress == null &&
+                pendingConnectDevice == null && pendingBondAddress == null) {
+                connectDevice(match.device)
+            }
+        }, 350L)
     }
 
     fun connectToHost(host: PairedHost) {
@@ -543,6 +543,8 @@ class BluetoothHidMouseManager(
             return
         }
         try {
+            if (hid.getConnectionState(device) == BluetoothProfile.STATE_CONNECTED ||
+                hid.getConnectionState(device) == BluetoothProfile.STATE_CONNECTING) return
             pendingConnectDevice = null
             connectingDeviceAddress = device.address
             connectingHostName = safeDeviceName(device)

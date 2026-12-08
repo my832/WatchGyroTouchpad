@@ -10,8 +10,8 @@ android {
         applicationId = "com.watch.gyrotouchpad"
         minSdk = 28
         targetSdk = 35
-        versionCode = 42
-        versionName = "4.10.5"
+        versionCode = 43
+        versionName = "4.10.6"
     }
 
     buildFeatures {
