@@ -14,6 +14,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewConfiguration
 import android.util.TypedValue
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -42,6 +43,7 @@ class CustomizableGamepadView(
     private val onGamepadButton: (gamepadBit: Int, down: Boolean) -> Unit,
     private val onLeftHoldChanged: (Boolean) -> Unit,
     private val onRightHoldChanged: (Boolean) -> Unit,
+    private val onTouchMove: (Int, Int) -> Unit,
     private val onEditModeChanged: (Boolean) -> Unit = {},
     private val onProfileChanged: (String) -> Unit = {}
 ) : FrameLayout(context) {
@@ -85,6 +87,68 @@ class CustomizableGamepadView(
     private var lastEditTapId: String? = null
     private var lastEditTapMs = 0L
 
+    var touchSensitivity = 1.4f
+    private val movementPad = object : View(context) {
+        private val slop = ViewConfiguration.get(context).scaledTouchSlop
+        private var pointerId = -1
+        private var lastX = 0f
+        private var lastY = 0f
+        private var sliding = false
+
+        fun reset() {
+            pointerId = -1
+            sliding = false
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pointerId = event.getPointerId(0)
+                    lastX = event.x
+                    lastY = event.y
+                    sliding = false
+                    requestUnbufferedDispatch(event)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val index = event.findPointerIndex(pointerId)
+                    if (index < 0) return true
+                    val x = event.getX(index)
+                    val y = event.getY(index)
+                    if (!sliding && hypot(x - lastX, y - lastY) < slop) return true
+                    sliding = true
+                    val gain = touchSensitivity
+                    val dx = ((x - lastX) * gain).toInt()
+                    val dy = ((y - lastY) * gain).toInt()
+                    if (dx != 0 || dy != 0) {
+                        lastX += dx / gain
+                        lastY += dy / gain
+                        onTouchMove(dx, dy)
+                    }
+                }
+                MotionEvent.ACTION_POINTER_UP ->
+                    if (event.getPointerId(event.actionIndex) == pointerId) reset()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> reset()
+            }
+            return true
+        }
+    }.apply {
+        visibility = View.GONE
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private var fullscreenMovementEnabled = false
+
+    fun setFullscreenMovementEnabled(enabled: Boolean) {
+        if (fullscreenMovementEnabled == enabled) return
+        fullscreenMovementEnabled = enabled
+        updateMovementPad()
+    }
+
+    private fun updateMovementPad() {
+        movementPad.reset()
+        movementPad.visibility = if (fullscreenMovementEnabled && !isEditMode) View.VISIBLE else View.GONE
+    }
+
     var useArrowKeys: Boolean = repo.useArrowKeys()
         set(value) {
             if (field == value) return
@@ -98,6 +162,7 @@ class CustomizableGamepadView(
             if (field == value) return
             if (!value) finishPlacement(save = false)
             field = value
+            updateMovementPad()
             if (value) {
                 releaseAllControls()
                 selectedId = selectedId ?: controls.firstOrNull()?.id
@@ -118,6 +183,7 @@ class CustomizableGamepadView(
     init {
         clipChildren = true
         clipToPadding = true
+        setMotionEventSplittingEnabled(true)
         updateCanvasStyle()
 
         setWillNotDraw(false)
@@ -224,6 +290,7 @@ class CustomizableGamepadView(
     }
 
     fun releaseAllControls() {
+        movementPad.reset()
         joystickView?.resetInput()
         activePressedIds.toList().forEach { id ->
             findControl(id)?.let { dispatchControl(it, down = false) }
@@ -348,6 +415,7 @@ class CustomizableGamepadView(
 
     private fun rebuildControlViews() {
         removeAllViews()
+        addView(movementPad, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         controlViews.clear()
         joystickView = null
         joystickDragOverlay = null

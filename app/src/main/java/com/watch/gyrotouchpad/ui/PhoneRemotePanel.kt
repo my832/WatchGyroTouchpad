@@ -103,6 +103,7 @@ class PhoneRemotePanel(
     private var activeTab = 0
     private var isLandscapeMode = false
     private var isGamepadFullscreen = false
+    private var gamepadSupportsMouse = true
     private var safeTopInsetPx = 0
     private var safeLeftInsetPx = 0
     private var safeRightInsetPx = 0
@@ -144,6 +145,9 @@ class PhoneRemotePanel(
     private lateinit var customGamepadView: CustomizableGamepadView
     private lateinit var gamepadPrimaryRow: LinearLayout
     private lateinit var gamepadOptionsRow: LinearLayout
+    private lateinit var gamepadRoot: LinearLayout
+    private lateinit var gamepadToolbar: LinearLayout
+    private lateinit var gamepadFullscreenOptionsBtn: TextView
     private lateinit var gamepadConnectionBtn: TextView
     private lateinit var gamepadGyroBtn: TextView
     private lateinit var gamepadFullscreenBtn: TextView
@@ -574,6 +578,8 @@ class PhoneRemotePanel(
         gamepadConnectionBtn.setTextColor(dotColor)
         gamepadDeviceBtn.text = if (shortType == "手柄") "蓝牙手柄 ▾" else "$shortType ▾"
         customGamepadView.setNativeMode(shortType == "手柄")
+        gamepadSupportsMouse = shortType != "触屏"
+        customGamepadView.setFullscreenMovementEnabled(isGamepadFullscreen && gamepadSupportsMouse)
         updateGamepadToolbar()
 
     }
@@ -600,6 +606,7 @@ class PhoneRemotePanel(
     fun applyTouchSettings(touchSens: Float, scrollSens: Int) {
         touchpadView.touchSensitivity = touchSens
         portraitKeyboardTouchpad.touchSensitivity = touchSens
+        customGamepadView.touchSensitivity = touchSens
         scrollSensitivity = scrollSens
         if (this::landscapeTouchpadView.isInitialized) {
             landscapeTouchpadView.touchSensitivity = touchSens
@@ -688,6 +695,7 @@ class PhoneRemotePanel(
     fun setGamepadFullscreenMode(fullscreen: Boolean) {
         if (isGamepadFullscreen != fullscreen) customGamepadView.releaseAllControls()
         isGamepadFullscreen = fullscreen
+        customGamepadView.setFullscreenMovementEnabled(fullscreen && gamepadSupportsMouse)
         isLandscapeMode = fullscreen
         if (fullscreen) {
             setPadding(landscapeLeftPaddingPx(), dp(6), landscapeRightPaddingPx(), dp(5))
@@ -2743,6 +2751,7 @@ class PhoneRemotePanel(
         )
         gamepadEditBtn.setTextColor(if (editing) UiTheme.onAccentText() else COLOR_TEXT_PRIMARY)
         gamepadFullscreenBtn.text = if (isGamepadFullscreen) "退出全屏" else "横屏全屏"
+        gamepadFullscreenOptionsBtn.text = if (editing) "完成编辑" else "手柄选项"
         gamepadGyroBtn.visibility = if (native) View.GONE else View.VISIBLE
         updateGamepadGyroButton()
     }
@@ -2759,6 +2768,16 @@ class PhoneRemotePanel(
     private fun layoutGamepadToolbar() {
         gamepadPrimaryRow.removeAllViews()
         gamepadOptionsRow.removeAllViews()
+        val toolbarIndex = if (isGamepadFullscreen) 1 else 0
+        if (gamepadRoot.indexOfChild(gamepadToolbar) != toolbarIndex) {
+            gamepadRoot.removeView(gamepadToolbar)
+            gamepadRoot.addView(gamepadToolbar, toolbarIndex)
+        }
+        (gamepadToolbar.layoutParams as LayoutParams).apply {
+            topMargin = if (isGamepadFullscreen) dp(5) else 0
+            bottomMargin = if (isGamepadFullscreen) 0 else dp(7)
+        }
+        gamepadPrimaryRow.gravity = if (isGamepadFullscreen) Gravity.END else Gravity.START
 
         fun add(row: LinearLayout, button: TextView, weight: Float = 1f) {
             row.addView(button, LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight).apply {
@@ -2767,13 +2786,10 @@ class PhoneRemotePanel(
         }
 
         if (isGamepadFullscreen) {
-            add(gamepadPrimaryRow, gamepadConnectionBtn, 1.15f)
-            add(gamepadPrimaryRow, gamepadProfileBtn, 1.35f)
-            add(gamepadPrimaryRow, gamepadDeviceBtn)
-            add(gamepadPrimaryRow, joystickModeBtn, 1.25f)
-            add(gamepadPrimaryRow, gamepadGyroBtn, 0.9f)
-            add(gamepadPrimaryRow, gamepadEditBtn)
-            add(gamepadPrimaryRow, gamepadFullscreenBtn, 1.1f)
+            gamepadPrimaryRow.addView(gamepadFullscreenOptionsBtn, LayoutParams(dp(104), dp(40)))
+            gamepadPrimaryRow.addView(gamepadFullscreenBtn, LayoutParams(dp(104), dp(40)).apply {
+                marginStart = dp(6)
+            })
             gamepadOptionsRow.visibility = View.GONE
         } else {
             add(gamepadPrimaryRow, gamepadProfileBtn, 1.45f)
@@ -2790,6 +2806,7 @@ class PhoneRemotePanel(
             orientation = VERTICAL
             layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
+        gamepadRoot = root
 
         fun toolbarButton(label: String, primary: Boolean = false, click: () -> Unit): TextView =
             TextView(context).apply {
@@ -2821,10 +2838,25 @@ class PhoneRemotePanel(
             updateGamepadToolbar()
         }
         gamepadEditBtn = toolbarButton("编辑布局") { customGamepadView.isEditMode = !customGamepadView.isEditMode }
+        gamepadFullscreenOptionsBtn = toolbarButton("手柄选项") {
+            if (customGamepadView.isEditMode) {
+                customGamepadView.isEditMode = false
+            } else {
+                val options = listOf(gamepadConnectionBtn, gamepadProfileBtn, gamepadDeviceBtn,
+                    joystickModeBtn, gamepadGyroBtn, gamepadEditBtn)
+                    .filter { it.isEnabled && it.visibility == View.VISIBLE }
+                AlertDialog.Builder(context)
+                    .setTitle("手柄选项")
+                    .setItems(options.map { it.text }.toTypedArray()) { _, index ->
+                        options[index].performClick()
+                    }
+                    .show()
+            }
+        }
 
         gamepadPrimaryRow = row(dp(44))
         gamepadOptionsRow = row(dp(44), topMargin = dp(6))
-        val gamepadToolbar = LinearLayout(context).apply {
+        gamepadToolbar = LinearLayout(context).apply {
             orientation = VERTICAL
             layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(7)
@@ -2841,6 +2873,7 @@ class PhoneRemotePanel(
             onGamepadButton = onGamepadButton,
             onLeftHoldChanged = onLeftHoldChanged,
             onRightHoldChanged = onRightHoldChanged,
+            onTouchMove = onMoveDelta,
             onEditModeChanged = { updateGamepadToolbar() },
             onProfileChanged = { updateGamepadToolbar() }
         ).apply {

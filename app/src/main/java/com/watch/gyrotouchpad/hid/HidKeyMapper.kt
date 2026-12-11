@@ -5,7 +5,7 @@ import com.watch.gyrotouchpad.model.HidDeviceType
 /**
  * Windows Virtual-Key (VK) 与 USB HID 描述符、键盘/多媒体/手柄/触摸屏报文映射表：
  * - Combo (146B): Report ID 1 鼠标 (4B) + ID 2 键盘 (8B) + ID 3 Consumer 媒体 (2B)
- * - Gamepad (50B): Report ID 4 游戏手柄 (3B: buttons + X + Y)
+ * - Gamepad: Report ID 4 游戏手柄 (3B: buttons + X + Y) + ID 1 相对鼠标
  * - Touchscreen (79B): Report ID 1 绝对坐标触摸屏 (7B: tip + id + X16 + Y16 + count)
  */
 object HidKeyMapper {
@@ -32,19 +32,18 @@ object HidKeyMapper {
 
     private const val TOUCH_LOGICAL_MAX = 3840 // 0x0F00 from base.apk descriptor
 
-    /**
-     * 三合一 HID 描述符（146 字节，与 base.apk HidDescriptor 完全一致）：
-     * - Report ID 1: 3键相对鼠标 + XY相对位移 + 滚轮 (4 bytes)
-     * - Report ID 2: 完整标准键盘 + LED 输出 (8 bytes)
-     * - Report ID 3: Consumer Control 多媒体遥控 0x0000..0x029C (2 bytes)
-     */
-    val COMBO_REPORT_DESCRIPTOR = byteArrayOf(
+    // Report ID 1: 3 键相对鼠标、XY 位移和滚轮。
+    private val MOUSE_REPORT_DESCRIPTOR = byteArrayOf(
         0x05, 0x01, 0x09, 0x02, 0xA1.toByte(), 0x01, 0x09, 0x01, 0xA1.toByte(), 0x00,
         0x85.toByte(), 0x01, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00,
         0x25, 0x01, 0x95.toByte(), 0x03, 0x75, 0x01, 0x81.toByte(), 0x02, 0x95.toByte(), 0x01,
         0x75, 0x05, 0x81.toByte(), 0x03, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31,
         0x09, 0x38, 0x15, 0x81.toByte(), 0x25, 0x7F, 0x75, 0x08, 0x95.toByte(), 0x03,
-        0x81.toByte(), 0x06, 0xC0.toByte(), 0xC0.toByte(),
+        0x81.toByte(), 0x06, 0xC0.toByte(), 0xC0.toByte()
+    )
+
+    // Report ID 2: 键盘与 LED。Report ID 3: 多媒体按键。
+    val COMBO_REPORT_DESCRIPTOR = MOUSE_REPORT_DESCRIPTOR + byteArrayOf(
         0x05, 0x01, 0x09, 0x06, 0xA1.toByte(), 0x01, 0x85.toByte(), 0x02, 0x05, 0x07,
         0x19, 0xE0.toByte(), 0x29, 0xE7.toByte(), 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
         0x95.toByte(), 0x08, 0x81.toByte(), 0x02, 0x95.toByte(), 0x01, 0x75, 0x08, 0x81.toByte(), 0x03,
@@ -67,6 +66,7 @@ object HidKeyMapper {
         0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81.toByte(), 0x25, 0x7F, 0x75, 0x08, 0x95.toByte(), 0x02, 0x81.toByte(), 0x02,
         0xC0.toByte(), 0xC0.toByte()
     )
+    private val GAMEPAD_WITH_MOUSE_DESCRIPTOR = GAMEPAD_REPORT_DESCRIPTOR + MOUSE_REPORT_DESCRIPTOR
 
     /**
      * 从 base.apk (HidDescriptor.java) 提取的 79 字节触摸屏描述符 (Report ID 1)
@@ -85,7 +85,7 @@ object HidKeyMapper {
 
     fun descriptorFor(type: HidDeviceType): ByteArray = when (type) {
         HidDeviceType.COMBO_KB_MOUSE -> COMBO_REPORT_DESCRIPTOR
-        HidDeviceType.GAMEPAD -> GAMEPAD_REPORT_DESCRIPTOR
+        HidDeviceType.GAMEPAD -> GAMEPAD_WITH_MOUSE_DESCRIPTOR
         HidDeviceType.TOUCHSCREEN -> TOUCHSCREEN_REPORT_DESCRIPTOR
     }
 

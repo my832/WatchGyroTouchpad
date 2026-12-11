@@ -2,11 +2,6 @@ package com.watch.gyrotouchpad.model
 
 import android.content.Context
 
-enum class TransportMode {
-    BLE_HID,
-    BLUETOOTH_HID
-}
-
 enum class HidDeviceType(
     val id: Int,
     val label: String,
@@ -80,12 +75,10 @@ data class TouchpadSettings(
     val biasX: Float = 0f,
     val biasY: Float = 0f,
     val biasZ: Float = 0f,
-    val transportMode: TransportMode = TransportMode.BLUETOOTH_HID,
     val vibrationLevel: VibrationLevel = VibrationLevel.MEDIUM,
     val keySoundEnabled: Boolean = false,
     val pauseGyroWhileTyping: Boolean = true,
     val volumeKeyMode: VolumeKeyMode = VolumeKeyMode.PC_VOLUME,
-    val lastBtAddress: String = "",
     val hidDeviceType: HidDeviceType = HidDeviceType.COMBO_KB_MOUSE,
     val uiStyle: UiStyle = UiStyle.CLASSIC_DARK
 ) {
@@ -104,7 +97,11 @@ data class TouchpadSettings(
 class SettingsRepository(context: Context) {
     private val prefs = context.getSharedPreferences("watch_gyro_touchpad_prefs", Context.MODE_PRIVATE)
 
-    fun load(defaultMode: TransportMode = TransportMode.BLUETOOTH_HID): TouchpadSettings {
+    var lastBtAddress: String
+        get() = prefs.getString(KEY_LAST_BT_ADDR, "").orEmpty()
+        set(value) { prefs.edit().putString(KEY_LAST_BT_ADDR, value).apply() }
+
+    fun load(): TouchpadSettings {
         val vib = enumOrDefault(prefs.getString(KEY_VIBRATION_LEVEL, VibrationLevel.MEDIUM.name), VibrationLevel.MEDIUM)
         val volMode = enumOrDefault(prefs.getString(KEY_VOLUME_KEY_MODE, VolumeKeyMode.PC_VOLUME.name), VolumeKeyMode.PC_VOLUME)
         val devType = enumOrDefault(prefs.getString(KEY_HID_DEVICE_TYPE, HidDeviceType.COMBO_KB_MOUSE.name), HidDeviceType.COMBO_KB_MOUSE)
@@ -128,12 +125,10 @@ class SettingsRepository(context: Context) {
             biasX = prefs.getFloat(KEY_BIAS_X, 0f),
             biasY = prefs.getFloat(KEY_BIAS_Y, 0f),
             biasZ = prefs.getFloat(KEY_BIAS_Z, 0f),
-            transportMode = TransportMode.BLUETOOTH_HID,
             vibrationLevel = vib,
             keySoundEnabled = prefs.getBoolean(KEY_SOUND_ENABLED, false),
             pauseGyroWhileTyping = prefs.getBoolean(KEY_PAUSE_GYRO_TYPING, true),
             volumeKeyMode = volMode,
-            lastBtAddress = prefs.getString(KEY_LAST_BT_ADDR, "") ?: "",
             hidDeviceType = devType,
             uiStyle = style
         )
@@ -150,12 +145,10 @@ class SettingsRepository(context: Context) {
             .putFloat(KEY_BIAS_X, settings.biasX)
             .putFloat(KEY_BIAS_Y, settings.biasY)
             .putFloat(KEY_BIAS_Z, settings.biasZ)
-            .putString(KEY_TRANSPORT_MODE, settings.transportMode.name)
             .putString(KEY_VIBRATION_LEVEL, settings.vibrationLevel.name)
             .putBoolean(KEY_SOUND_ENABLED, settings.keySoundEnabled)
             .putBoolean(KEY_PAUSE_GYRO_TYPING, settings.pauseGyroWhileTyping)
             .putString(KEY_VOLUME_KEY_MODE, settings.volumeKeyMode.name)
-            .putString(KEY_LAST_BT_ADDR, settings.lastBtAddress)
             .putString(KEY_HID_DEVICE_TYPE, settings.hidDeviceType.name)
             .putString(KEY_UI_STYLE, settings.uiStyle.name)
             .apply()
@@ -288,7 +281,6 @@ class SettingsRepository(context: Context) {
         private const val KEY_BIAS_X = "bias_x"
         private const val KEY_BIAS_Y = "bias_y"
         private const val KEY_BIAS_Z = "bias_z"
-        private const val KEY_TRANSPORT_MODE = "transport_mode"
         private const val KEY_VIBRATION_LEVEL = "vibration_level"
         private const val KEY_SOUND_ENABLED = "key_sound_enabled"
         private const val KEY_PAUSE_GYRO_TYPING = "pause_gyro_while_typing"

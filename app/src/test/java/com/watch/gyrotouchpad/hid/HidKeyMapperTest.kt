@@ -59,7 +59,12 @@ class HidKeyMapperTest {
         assertEquals(79, HidKeyMapper.TOUCHSCREEN_REPORT_DESCRIPTOR.size)
 
         assertSame(HidKeyMapper.COMBO_REPORT_DESCRIPTOR, HidKeyMapper.descriptorFor(HidDeviceType.COMBO_KB_MOUSE))
-        assertSame(HidKeyMapper.GAMEPAD_REPORT_DESCRIPTOR, HidKeyMapper.descriptorFor(HidDeviceType.GAMEPAD))
+        val gamepadWithMouse = HidKeyMapper.descriptorFor(HidDeviceType.GAMEPAD)
+        assertEquals(104, gamepadWithMouse.size)
+        assertEquals(
+            HidKeyMapper.GAMEPAD_REPORT_DESCRIPTOR.toList(),
+            gamepadWithMouse.take(HidKeyMapper.GAMEPAD_REPORT_DESCRIPTOR.size)
+        )
         assertSame(HidKeyMapper.TOUCHSCREEN_REPORT_DESCRIPTOR, HidKeyMapper.descriptorFor(HidDeviceType.TOUCHSCREEN))
     }
 

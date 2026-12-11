@@ -6,7 +6,10 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothClass
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -19,6 +22,7 @@ import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -41,20 +45,17 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import com.watch.gyrotouchpad.hid.BleHidMouseManager
-import com.watch.gyrotouchpad.hid.BleHidState
 import com.watch.gyrotouchpad.hid.BluetoothHidMouseManager
 import com.watch.gyrotouchpad.hid.DiscoveredDevice
+import com.watch.gyrotouchpad.hid.HidConnectionService
 import com.watch.gyrotouchpad.hid.HidConnectionState
 import com.watch.gyrotouchpad.hid.HidKeyMapper
 import com.watch.gyrotouchpad.hid.PairedHost
-import com.watch.gyrotouchpad.model.BtHistoryEntry
 import com.watch.gyrotouchpad.model.CustomMacro
 import com.watch.gyrotouchpad.model.HidDeviceType
 import com.watch.gyrotouchpad.model.MacroRepository
 import com.watch.gyrotouchpad.model.SettingsRepository
 import com.watch.gyrotouchpad.model.TouchpadSettings
-import com.watch.gyrotouchpad.model.TransportMode
 import com.watch.gyrotouchpad.model.UiStyle
 import com.watch.gyrotouchpad.model.VibrationLevel
 import com.watch.gyrotouchpad.model.VolumeKeyMode
@@ -80,17 +81,61 @@ private enum class ScreenPage {
  * 纯原生 Android View 架构（零 Compose / Material3 依赖）：
  * - 手表版 (watch)：一级菜单 + 100% 全屏陀螺仪触控板 + 快捷遥控 + 蓝牙选择 + 设备类型
  * - 手机版 (phone)：极简磨砂触控板 + 电视遥控器 + 横竖屏触摸键盘 + 游戏手柄 + 自定义宏 + 全屏空鼠
- * - 支持 经典蓝牙 HID 与 BLE HID（HOGP 0x1812）双蓝牙直连模式
+ * - 通过前台服务连接经典蓝牙 HID
  */
 class MainActivity : Activity() {
 
     private val isWatch = BuildConfig.IS_WATCH_FLAVOR
-    private val defaultMode: TransportMode = TransportMode.BLUETOOTH_HID
 
     private lateinit var settingsRepository: SettingsRepository
     private lateinit var macroRepository: MacroRepository
-    private lateinit var bleHidMouseManager: BleHidMouseManager
-    private lateinit var hidMouseManager: BluetoothHidMouseManager
+    private var hidMouseManager: BluetoothHidMouseManager? = null
+    private var hidServiceBound = false
+    private var scanAfterBinding = false
+    private var activityResumed = false
+
+    private val hidObserver = object : BluetoothHidMouseManager.Observer {
+        override fun onStateChanged() {
+            updateConnectionUi()
+            if (scanAfterBinding && currentPage == ScreenPage.BT_SCAN && hidState != HidConnectionState.Stopped) {
+                scanAfterBinding = false
+                beginBtScan()
+            }
+        }
+
+        override fun onHostsChanged(hosts: List<PairedHost>) {
+            updatePairedHostsUi(hosts)
+        }
+
+        override fun onScanUpdated(scanning: Boolean, devices: List<DiscoveredDevice>) {
+            updateBtScanListUi(scanning, devices)
+        }
+
+        override fun onConnectFailed(hostName: String, alreadyBonded: Boolean) {
+            if (activityResumed && !isFinishing) showBtConnectFailedDialog(hostName, alreadyBonded)
+        }
+    }
+
+    private val hidServiceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            val manager = (binder as HidConnectionService.LocalBinder).controller
+            hidMouseManager = manager
+            manager.switchDeviceType(settings.hidDeviceType)
+            manager.observe(hidObserver)
+        }
+
+        override fun onServiceDisconnected(name: ComponentName) {
+            hidMouseManager?.removeObserver(hidObserver)
+            hidMouseManager = null
+            updateBtScanListUi(false, emptyList())
+            updatePairedHostsUi(emptyList())
+            updateConnectionUi()
+        }
+    }
+
+    private val hidState: HidConnectionState
+        get() = if (!BluetoothHidMouseManager.canConnect(this)) HidConnectionState.PermissionRequired
+        else hidMouseManager?.currentState ?: HidConnectionState.Initializing
     private lateinit var gyroController: GyroMouseController
 
     private var toneGenerator: ToneGenerator? = null
@@ -183,40 +228,10 @@ class MainActivity : Activity() {
 
         settingsRepository = SettingsRepository(this)
         macroRepository = MacroRepository(this)
-        settings = settingsRepository.load(defaultMode)
+        settings = settingsRepository.load()
         UiTheme.currentStyle = settings.uiStyle
 
         toneGenerator = runCatching { ToneGenerator(AudioManager.STREAM_SYSTEM, 45) }.getOrNull()
-
-        bleHidMouseManager = BleHidMouseManager(
-            context = this,
-            onStateChanged = { updateConnectionUi() }
-        ).apply {
-            deviceType = settings.hidDeviceType
-        }
-
-        hidMouseManager = BluetoothHidMouseManager(
-            context = this,
-            onStateChanged = { updateConnectionUi() },
-            onPairedHostsChanged = { hosts -> updatePairedHostsUi(hosts) },
-            onScanUpdated = { scanning, devices -> updateBtScanListUi(scanning, devices) },
-            onConnectedHostChanged = { addr, name, majorClass ->
-                if (addr.isNotBlank()) {
-                    settingsRepository.recordBtHistory(addr, name, majorClass)
-                    hidMouseManager.autoConnectAddress = addr
-                    if (addr != settings.lastBtAddress) {
-                        updateSettings(settings.copy(lastBtAddress = addr))
-                    }
-                }
-                updatePairedHostsUi(hidMouseManager.pairedHosts)
-            },
-            onConnectFailed = { hostName, alreadyBonded ->
-                showBtConnectFailedDialog(hostName, alreadyBonded)
-            }
-        ).apply {
-            deviceType = settings.hidDeviceType
-            autoConnectAddress = settings.lastBtAddress
-        }
 
         gyroController = GyroMouseController(
             context = this,
@@ -285,6 +300,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        activityResumed = true
         window.decorView.post { runCatching { enableFullScreen() } }
         startActiveTransport(allowPermissionPrompt = false)
         if (shouldTrackGyro()) {
@@ -293,6 +309,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        activityResumed = false
         super.onPause()
         mainHandler.removeCallbacks(sendNextTextKey)
         pendingTextKeys.clear()
@@ -309,8 +326,12 @@ class MainActivity : Activity() {
         super.onDestroy()
         mainHandler.removeCallbacksAndMessages(null)
         gyroController.release()
-        bleHidMouseManager.release()
-        hidMouseManager.release()
+        hidMouseManager?.removeObserver(hidObserver)
+        if (hidServiceBound) {
+            unbindService(hidServiceConnection)
+            hidServiceBound = false
+        }
+        hidMouseManager = null
         runCatching { toneGenerator?.release() }
         toneGenerator = null
     }
@@ -404,36 +425,30 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_BT_PERMISSIONS) {
-            startActiveTransport(allowPermissionPrompt = false)
-        } else if (requestCode == REQ_BT_SCAN_PERMISSION) {
-            if (hidMouseManager.hasScanPermission()) {
-                hidMouseManager.startScan()
-            }
+        if (grantResults.isEmpty() || grantResults.any { it != PackageManager.PERMISSION_GRANTED }) return
+        when (requestCode) {
+            REQ_BT_PERMISSIONS -> startActiveTransport()
+            REQ_BT_SCAN_PERMISSION -> if (currentPage == ScreenPage.BT_SCAN) beginBtScan()
+            REQ_BT_DISCOVERABLE -> requestDiscoverable()
         }
     }
 
     private fun startActiveTransport(allowPermissionPrompt: Boolean = false) {
-        runCatching {
-            when (settings.transportMode) {
-                TransportMode.BLE_HID -> {
-                    if (hasRequiredBluetoothPermissions()) {
-                        bleHidMouseManager.start()
-                    } else if (allowPermissionPrompt && !hasRequestedPermissionsOnce) {
-                        hasRequestedPermissionsOnce = true
-                        requestBluetoothPermissionsIfNeeded()
-                    }
+        if (BluetoothHidMouseManager.canConnect(this)) {
+            val intent = Intent(this, HidConnectionService::class.java)
+            try {
+                startForegroundService(intent)
+                if (!hidServiceBound) {
+                    hidServiceBound = bindService(intent, hidServiceConnection, Context.BIND_AUTO_CREATE)
                 }
-                TransportMode.BLUETOOTH_HID -> {
-                    bleHidMouseManager.stop()
-                    if (hasRequiredBluetoothPermissions()) {
-                        hidMouseManager.start()
-                    } else if (allowPermissionPrompt && !hasRequestedPermissionsOnce) {
-                        hasRequestedPermissionsOnce = true
-                        requestBluetoothPermissionsIfNeeded()
-                    }
-                }
+            } catch (_: IllegalStateException) {
+                // Retry from onResume if Android has put this activity in the background.
+            } catch (_: SecurityException) {
+                // Permission can be revoked while the app is being brought to the foreground.
             }
+        } else if (allowPermissionPrompt && !hasRequestedPermissionsOnce) {
+            hasRequestedPermissionsOnce = true
+            requestBluetoothPermissionsIfNeeded()
         }
         updateConnectionUi()
     }
@@ -453,7 +468,8 @@ class MainActivity : Activity() {
             setLandscapeMode(false)
         }
         if (currentPage == ScreenPage.BT_SCAN && page != ScreenPage.BT_SCAN) {
-            hidMouseManager.stopScan()
+            scanAfterBinding = false
+            hidMouseManager?.stopScan()
         }
         val animatePage = currentPage != page
         currentPage = page
@@ -467,7 +483,7 @@ class MainActivity : Activity() {
         settingsPageView.showWithTransition(page == ScreenPage.SETTINGS, animatePage)
 
         if (page == ScreenPage.BT_SCAN) {
-            hidMouseManager.refreshPairedHosts()
+            hidMouseManager?.refreshPairedHosts()
             syncDeviceTypeUi()
             refreshBtScanSections()
         } else if (page == ScreenPage.DEVICE_TYPE) {
@@ -590,76 +606,44 @@ class MainActivity : Activity() {
     }
 
     private fun handleStatusClick() {
-        when (settings.transportMode) {
-            TransportMode.BLE_HID -> {
-                when (bleHidMouseManager.currentState) {
-                    is BleHidState.PermissionRequired -> requestBluetoothPermissionsIfNeeded()
-                    is BleHidState.Unsupported, is BleHidState.Error ->
-                        switchTransportMode(TransportMode.BLUETOOTH_HID)
-                    else -> bleHidMouseManager.start()
-                }
-            }
-            TransportMode.BLUETOOTH_HID -> {
-                when (hidMouseManager.currentState) {
-                    is HidConnectionState.PermissionRequired -> requestBluetoothPermissionsIfNeeded()
-                    is HidConnectionState.Connected -> hidMouseManager.disconnect()
-                    is HidConnectionState.Unsupported -> showBtHelpDialog()
-                    else -> {
-                        hidMouseManager.start()
-                        hidMouseManager.refreshPairedHosts()
-                    }
-                }
+        when (hidState) {
+            HidConnectionState.PermissionRequired -> requestBluetoothPermissionsIfNeeded()
+            is HidConnectionState.Connected -> hidMouseManager?.disconnect()
+            HidConnectionState.Unsupported -> showBtHelpDialog()
+            HidConnectionState.WaitingForHost -> switchTo(ScreenPage.BT_SCAN)
+            else -> {
+                startActiveTransport()
+                hidMouseManager?.refreshPairedHosts()
             }
         }
     }
 
     private fun dispatchMouseMove(dx: Int, dy: Int) {
-        when (settings.transportMode) {
-            TransportMode.BLE_HID -> bleHidMouseManager.sendMouseMove(dx, dy)
-            TransportMode.BLUETOOTH_HID -> hidMouseManager.sendMouseMove(dx, dy)
-        }
+        hidMouseManager?.sendMouseMove(dx, dy)
     }
 
     private fun dispatchLeftClick() {
-        when (settings.transportMode) {
-            TransportMode.BLE_HID -> bleHidMouseManager.clickLeft()
-            TransportMode.BLUETOOTH_HID -> hidMouseManager.clickLeft()
-        }
+        hidMouseManager?.clickLeft()
     }
 
     private fun dispatchRightClick() {
-        when (settings.transportMode) {
-            TransportMode.BLE_HID -> bleHidMouseManager.clickRight()
-            TransportMode.BLUETOOTH_HID -> hidMouseManager.clickRight()
-        }
+        hidMouseManager?.clickRight()
     }
 
     private fun dispatchRightHold(down: Boolean) {
-        when (settings.transportMode) {
-            TransportMode.BLE_HID -> bleHidMouseManager.setRightButton(down)
-            TransportMode.BLUETOOTH_HID -> hidMouseManager.setRightButton(down)
-        }
+        hidMouseManager?.setRightButton(down)
     }
 
     private fun dispatchMiddleClick() {
-        when (settings.transportMode) {
-            TransportMode.BLE_HID -> bleHidMouseManager.clickMiddle()
-            TransportMode.BLUETOOTH_HID -> hidMouseManager.clickMiddle()
-        }
+        hidMouseManager?.clickMiddle()
     }
 
     private fun dispatchLeftHold(down: Boolean) {
-        when (settings.transportMode) {
-            TransportMode.BLE_HID -> bleHidMouseManager.setLeftButton(down)
-            TransportMode.BLUETOOTH_HID -> hidMouseManager.setLeftButton(down)
-        }
+        hidMouseManager?.setLeftButton(down)
     }
 
     private fun dispatchScroll(wheel: Int) {
-        when (settings.transportMode) {
-            TransportMode.BLE_HID -> bleHidMouseManager.scroll(wheel)
-            TransportMode.BLUETOOTH_HID -> hidMouseManager.scroll(wheel)
-        }
+        hidMouseManager?.scroll(wheel)
     }
 
     private fun sendHeldKeyboardReport(extraKey: Int? = null, extraModifiers: Int = 0) {
@@ -678,18 +662,12 @@ class MainActivity : Activity() {
         val report = ByteArray(8)
         report[0] = mods.toByte()
         usages.forEachIndexed { i, usage -> report[i + 2] = usage }
-        when (settings.transportMode) {
-            TransportMode.BLE_HID -> bleHidMouseManager.sendKeyboardReport(report)
-            TransportMode.BLUETOOTH_HID -> hidMouseManager.sendKeyboardReport(report)
-        }
+        hidMouseManager?.sendKeyboardReport(report)
     }
 
     private fun dispatchKeyTap(vkCode: Int, modifierMask: Int) {
         if (modifierMask == 0 && HidKeyMapper.toConsumerUsage(vkCode) != null) {
-            when (settings.transportMode) {
-                TransportMode.BLE_HID -> bleHidMouseManager.sendKeyTap(vkCode, modifierMask)
-                TransportMode.BLUETOOTH_HID -> hidMouseManager.sendKeyTap(vkCode, modifierMask)
-            }
+            hidMouseManager?.sendKeyTap(vkCode, modifierMask)
             return
         }
         sendHeldKeyboardReport(vkCode, modifierMask)
@@ -702,10 +680,7 @@ class MainActivity : Activity() {
     }
 
     private fun dispatchGamepadState() {
-        when (settings.transportMode) {
-            TransportMode.BLE_HID -> bleHidMouseManager.sendGamepadReport(gamepadButtons, gamepadAxisX, gamepadAxisY)
-            TransportMode.BLUETOOTH_HID -> hidMouseManager.sendGamepadReport(gamepadButtons, gamepadAxisX, gamepadAxisY)
-        }
+        hidMouseManager?.sendGamepadReport(gamepadButtons, gamepadAxisX, gamepadAxisY)
     }
 
     private fun resetGamepadState() {
@@ -720,10 +695,7 @@ class MainActivity : Activity() {
     }
 
     private fun dispatchAbsoluteTouch(down: Boolean, xNorm: Float, yNorm: Float) {
-        when (settings.transportMode) {
-            TransportMode.BLE_HID -> bleHidMouseManager.sendTouchscreenReport(down, xNorm, yNorm)
-            TransportMode.BLUETOOTH_HID -> hidMouseManager.sendTouchscreenReport(down, xNorm, yNorm)
-        }
+        hidMouseManager?.sendTouchscreenReport(down, xNorm, yNorm)
     }
 
     private fun dispatchText(text: String): Boolean {
@@ -746,10 +718,7 @@ class MainActivity : Activity() {
         return true
     }
 
-    private fun isTextHostConnected(): Boolean = when (settings.transportMode) {
-        TransportMode.BLUETOOTH_HID -> hidMouseManager.currentState is HidConnectionState.Connected
-        TransportMode.BLE_HID -> bleHidMouseManager.currentState is BleHidState.Connected
-    }
+    private fun isTextHostConnected(): Boolean = hidState is HidConnectionState.Connected
 
     private fun dispatchNextTextKey() {
         val (vk, modifier) = pendingTextKeys.removeFirstOrNull() ?: run {
@@ -930,7 +899,7 @@ class MainActivity : Activity() {
             setTextColor(COLOR_ACCENT_CYAN)
             textSize = 11f
             setPadding(dp(6), dp(2), dp(2), dp(2))
-            setOnClickListener { hidMouseManager.refreshPairedHosts() }
+            setOnClickListener { hidMouseManager?.refreshPairedHosts() }
         })
         pairedSectionLayout.addView(headerRow)
         pairedSectionLayout.addView(spacer(6))
@@ -1181,6 +1150,11 @@ class MainActivity : Activity() {
         connRow.addView(btConnectedDot)
 
         val connTextCol = LinearLayout(this).apply {
+            setOnClickListener {
+                if (hidState !is HidConnectionState.Connected && hidState !is HidConnectionState.Connecting) {
+                    handleStatusClick()
+                }
+            }
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(6)
@@ -1214,9 +1188,7 @@ class MainActivity : Activity() {
             setPadding(dp(10), dp(6), dp(10), dp(6))
             visibility = View.GONE
             setOnClickListener {
-                if (settings.transportMode == TransportMode.BLUETOOTH_HID) {
-                    hidMouseManager.disconnect()
-                }
+                hidMouseManager?.disconnect()
             }
         }
         connRow.addView(btDisconnectBtn)
@@ -1253,18 +1225,7 @@ class MainActivity : Activity() {
             background = pillDrawable(COLOR_ACCENT_CYAN, dp(16))
             layoutParams = LinearLayout.LayoutParams(0, dp(38), 1.3f).apply { marginEnd = dp(5) }
             setOnClickListener {
-                if (settings.transportMode != TransportMode.BLUETOOTH_HID) {
-                    switchTransportMode(TransportMode.BLUETOOTH_HID)
-                }
-                if (hidMouseManager.hasScanPermission()) {
-                    if (btScanBtn.text.toString().contains("停止")) {
-                        hidMouseManager.stopScan()
-                    } else {
-                        hidMouseManager.startScan()
-                    }
-                } else {
-                    requestBtScanPermission()
-                }
+                if (lastIsScanning) hidMouseManager?.stopScan() else requestBtScanPermission()
             }
         }
         actionRow.addView(btScanBtn)
@@ -1482,8 +1443,7 @@ class MainActivity : Activity() {
         if (changed) {
             phoneRemotePanel?.releaseHeldControls()
             updateSettings(settings.copy(hidDeviceType = chosen))
-            hidMouseManager.switchDeviceType(chosen)
-            bleHidMouseManager.switchDeviceType(chosen)
+            hidMouseManager?.switchDeviceType(chosen)
             syncDeviceTypeUi()
             updateConnectionUi()
             triggerFeedback(isLong = false)
@@ -1581,10 +1541,10 @@ class MainActivity : Activity() {
         if (!this::btScanBtn.isInitialized) return
         btScanBtn.text = if (lastIsScanning) "停止扫描..." else "扫描附近设备"
 
-        val connectedAddr = hidMouseManager.connectedDeviceAddress
-        val isBtConnected = hidMouseManager.currentState is HidConnectionState.Connected
-        val connectingAddr = hidMouseManager.activeConnectingAddress
-        val bondedList = hidMouseManager.pairedHosts
+        val connectedAddr = hidMouseManager?.connectedDeviceAddress
+        val isBtConnected = hidState is HidConnectionState.Connected
+        val connectingAddr = hidMouseManager?.activeConnectingAddress
+        val bondedList = hidMouseManager?.pairedHosts.orEmpty()
         val bondedMap = bondedList.associateBy { it.address.uppercase() }
 
         // 1. 历史记录（仅保留仍在系统已配对列表中的记录）
@@ -1610,13 +1570,10 @@ class MainActivity : Activity() {
                         isConnecting = !isBtConnected && host.address.equals(connectingAddr, ignoreCase = true),
                         subtitleTag = "最近连接",
                         onClick = {
-                            if (settings.transportMode != TransportMode.BLUETOOTH_HID) {
-                                switchTransportMode(TransportMode.BLUETOOTH_HID)
-                            }
                             if (isBtConnected && host.address.equals(connectedAddr, ignoreCase = true)) {
-                                hidMouseManager.disconnect()
+                                hidMouseManager?.disconnect()
                             } else {
-                                hidMouseManager.connectToHost(host)
+                                hidMouseManager?.connectToHost(host)
                             }
                         },
                         onLongClick = {
@@ -1657,13 +1614,10 @@ class MainActivity : Activity() {
                         isConnecting = !isBtConnected && host.address.equals(connectingAddr, ignoreCase = true),
                         subtitleTag = "已配对",
                         onClick = {
-                            if (settings.transportMode != TransportMode.BLUETOOTH_HID) {
-                                switchTransportMode(TransportMode.BLUETOOTH_HID)
-                            }
                             if (isBtConnected && host.address.equals(connectedAddr, ignoreCase = true)) {
-                                hidMouseManager.disconnect()
+                                hidMouseManager?.disconnect()
                             } else {
-                                hidMouseManager.connectToHost(host)
+                                hidMouseManager?.connectToHost(host)
                             }
                         }
                     )
@@ -1695,10 +1649,7 @@ class MainActivity : Activity() {
                         subtitleTag = "${d.rssi}dBm · 未配对",
                         actionOverride = "配对并连接",
                         onClick = {
-                            if (settings.transportMode != TransportMode.BLUETOOTH_HID) {
-                                switchTransportMode(TransportMode.BLUETOOTH_HID)
-                            }
-                            hidMouseManager.pairAndConnect(d.device)
+                            hidMouseManager?.pairAndConnect(d.device)
                         }
                     )
                 )
@@ -2492,14 +2443,6 @@ class MainActivity : Activity() {
         overlay.animatePanelIn()
     }
 
-    private fun switchTransportMode(mode: TransportMode) {
-        phoneRemotePanel?.releaseHeldControls()
-        updateSettings(settings.copy(transportMode = mode))
-        startActiveTransport(allowPermissionPrompt = true)
-        syncSettingsToUi()
-        updateConnectionUi()
-    }
-
     private fun syncSettingsToUi() {
         sensitivityValueText.text = String.format("%.1fx", settings.sensitivity)
         sensitivitySeekBar.progress = (((settings.sensitivity * 10f).roundToInt() - 2) / 2).coerceIn(0, 49)
@@ -2545,131 +2488,73 @@ class MainActivity : Activity() {
         val typeShort = settings.hidDeviceType.shortLabel
         val fullscreenExit = if (isWatch) "‹ 返回主页" else "‹ 退出全屏"
 
-        when (settings.transportMode) {
-            TransportMode.BLE_HID -> {
-                modeQuickSwitchBtn.text = "模式：BLE 蓝牙 (${typeShort}) [切换]"
-                val bleState = bleHidMouseManager.currentState
-                val (color, label, subLabel) = when (bleState) {
-                    is BleHidState.Connected -> Triple(
-                        COLOR_ACCENT_GREEN,
-                        "BLE 已连电脑: ${bleState.hostName}",
-                        "BLE HID (HOGP) · 当前类型：$typeLabel"
-                    )
-                    is BleHidState.Advertising -> Triple(
-                        COLOR_ACCENT_CYAN,
-                        "BLE 广播中（请在电脑蓝牙配对）",
-                        "BLE HID (HOGP) · 当前类型：$typeLabel"
-                    )
-                    is BleHidState.Starting -> Triple(
-                        COLOR_TEXT_SECONDARY,
-                        "正在启动 BLE 服务...",
-                        "BLE HID · $typeLabel"
-                    )
-                    is BleHidState.PermissionRequired -> Triple(
-                        COLOR_ACCENT_AMBER,
-                        "点击授予蓝牙权限",
-                        "BLE 广播需要蓝牙连接与广播权限"
-                    )
-                    is BleHidState.BluetoothOff -> Triple(
-                        Color.parseColor("#EF4444"),
-                        "请先开启系统蓝牙",
-                        "开启蓝牙后将自动广播 $typeLabel"
-                    )
-                    is BleHidState.Unsupported -> Triple(
-                        Color.parseColor("#EF4444"),
-                        "不支持 BLE 广播 · 点此切经典HID",
-                        "设备不支持蓝牙外设广播"
-                    )
-                    is BleHidState.Error -> Triple(
-                        Color.parseColor("#EF4444"),
-                        "${bleState.message} · 点此切经典HID",
-                        "BLE 初始化异常"
-                    )
-                }
-                val isOk = bleState is BleHidState.Connected
-                val pillTitle = if (bleState is BleHidState.Connected) {
-                    "${bleState.hostName}  |  $fullscreenExit"
-                } else {
-                    "BLE 待连  |  $fullscreenExit"
-                }
-                statusDotView.background = circleDrawable(color)
-                statusLabelView.text = label
-                phoneRemotePanel?.updateStatus(color, label, subLabel, typeShort)
-                if (this::btConnectedDot.isInitialized) {
-                    btConnectedDot.background = circleDrawable(color)
-                    btScanStatusText.text = label
-                    btScanSubStatusText.text = subLabel
-                    btDisconnectBtn.visibility = View.GONE
-                }
-                touchpadStatusDot.background = circleDrawable(if (isOk) COLOR_ACCENT_GREEN else COLOR_ACCENT_CYAN)
-                touchpadStatusLabel.text = pillTitle
-                pairedSectionLayout.visibility = View.GONE
-            }
-            TransportMode.BLUETOOTH_HID -> {
-                modeQuickSwitchBtn.text = "经典 HID · ${typeShort} ›"
-                val state = hidMouseManager.currentState
-                val (color, label, subLabel) = when (state) {
-                    is HidConnectionState.Connected -> Triple(
-                        COLOR_ACCENT_GREEN,
-                        "蓝牙已连: ${state.hostName}",
-                        "经典蓝牙 HID (${hidMouseManager.connectedDeviceAddress.orEmpty()}) · $typeLabel"
-                    )
-                    is HidConnectionState.Connecting -> Triple(
-                        COLOR_ACCENT_AMBER,
-                        "正在连接: ${state.hostName}...",
-                        "经典蓝牙 HID 握手连接中 · $typeLabel"
-                    )
-                    is HidConnectionState.WaitingForHost -> Triple(
-                        COLOR_ACCENT_CYAN,
-                        "未连接电脑 · 点击选择设备",
-                        "经典蓝牙 HID 已就绪 · 当前类型：$typeLabel"
-                    )
-                    is HidConnectionState.PermissionRequired -> Triple(
-                        COLOR_ACCENT_AMBER,
-                        "点击授予蓝牙权限",
-                        "经典蓝牙 HID 需要蓝牙权限"
-                    )
-                    is HidConnectionState.BluetoothOff -> Triple(
-                        Color.parseColor("#EF4444"),
-                        "请先开启系统蓝牙",
-                        "开启蓝牙后可直连已配对电脑"
-                    )
-                    is HidConnectionState.Initializing -> Triple(
-                        COLOR_TEXT_SECONDARY,
-                        "正在初始化经典 HID...",
-                        "正在注册描述符：$typeLabel"
-                    )
-                    is HidConnectionState.Unsupported -> Triple(
-                        Color.parseColor("#EF4444"),
-                        "系统未开放经典HID · 点此切BLE",
-                        "当前系统限制了经典蓝牙 HID"
-                    )
-                }
-                val isOk = state is HidConnectionState.Connected
-                val pillTitle = when (state) {
-                    is HidConnectionState.Connected -> "${state.hostName}  |  $fullscreenExit"
-                    is HidConnectionState.Connecting -> "连接 ${state.hostName}...  |  $fullscreenExit"
-                    else -> "未连电脑  |  $fullscreenExit"
-                }
-                statusDotView.background = circleDrawable(color)
-                statusLabelView.text = label
-                phoneRemotePanel?.updateStatus(color, label, subLabel, typeShort)
-                if (this::btConnectedDot.isInitialized) {
-                    btConnectedDot.background = circleDrawable(color)
-                    btScanStatusText.text = label
-                    btScanSubStatusText.text = subLabel
-                    btDisconnectBtn.visibility = if (isOk) View.VISIBLE else View.GONE
-                }
-                touchpadStatusDot.background = circleDrawable(if (isOk) COLOR_ACCENT_GREEN else COLOR_ACCENT_AMBER)
-                touchpadStatusLabel.text = pillTitle
-                pairedSectionLayout.visibility =
-                    if (hidMouseManager.pairedHosts.isNotEmpty() && state !is HidConnectionState.Unsupported) {
-                        View.VISIBLE
-                    } else {
-                        View.GONE
-                    }
-            }
+        modeQuickSwitchBtn.text = "经典 HID · ${typeShort} ›"
+        val state = hidState
+        val (color, label, subLabel) = when (state) {
+            is HidConnectionState.Connected -> Triple(
+                COLOR_ACCENT_GREEN,
+                "蓝牙已连: ${state.hostName}",
+                "经典蓝牙 HID (${hidMouseManager?.connectedDeviceAddress.orEmpty()}) · $typeLabel"
+            )
+            is HidConnectionState.Connecting -> Triple(
+                COLOR_ACCENT_AMBER,
+                if (state.pairing) "正在配对 ${state.hostName}…" else "正在连接 ${state.hostName}…",
+                "经典蓝牙 HID 握手连接中 · $typeLabel"
+            )
+            is HidConnectionState.WaitingForHost -> Triple(
+                COLOR_ACCENT_CYAN,
+                "未连接电脑 · 点击选择设备",
+                "经典蓝牙 HID 已就绪 · 当前类型：$typeLabel"
+            )
+            is HidConnectionState.PermissionRequired -> Triple(
+                COLOR_ACCENT_AMBER,
+                "点击授予蓝牙权限",
+                "经典蓝牙 HID 需要蓝牙权限"
+            )
+            is HidConnectionState.BluetoothOff -> Triple(
+                Color.parseColor("#EF4444"),
+                "请先开启系统蓝牙",
+                "开启蓝牙后可直连已配对电脑"
+            )
+            is HidConnectionState.Initializing -> Triple(
+                COLOR_TEXT_SECONDARY,
+                "正在初始化经典 HID...",
+                "正在注册描述符：$typeLabel"
+            )
+            HidConnectionState.Stopped -> Triple(
+                COLOR_TEXT_SECONDARY,
+                "蓝牙服务已停止 · 点击启动",
+                "经典蓝牙 HID · $typeLabel"
+            )
+            is HidConnectionState.Unsupported -> Triple(
+                Color.parseColor("#EF4444"),
+                "经典 HID 启动失败 · 点击查看帮助",
+                "确认系统支持经典蓝牙 HID，并关闭其他蓝牙遥控应用"
+            )
         }
+        val isOk = state is HidConnectionState.Connected
+        val pillTitle = when (state) {
+            is HidConnectionState.Connected -> "${state.hostName}  |  $fullscreenExit"
+            is HidConnectionState.Connecting -> "连接 ${state.hostName}...  |  $fullscreenExit"
+            else -> "未连电脑  |  $fullscreenExit"
+        }
+        statusDotView.background = circleDrawable(color)
+        statusLabelView.text = label
+        phoneRemotePanel?.updateStatus(color, label, subLabel, typeShort)
+        if (this::btConnectedDot.isInitialized) {
+            btConnectedDot.background = circleDrawable(color)
+            btScanStatusText.text = label
+            btScanSubStatusText.text = subLabel
+            btDisconnectBtn.visibility = if (isOk) View.VISIBLE else View.GONE
+        }
+        touchpadStatusDot.background = circleDrawable(if (isOk) COLOR_ACCENT_GREEN else COLOR_ACCENT_AMBER)
+        touchpadStatusLabel.text = pillTitle
+        pairedSectionLayout.visibility =
+            if (hidMouseManager?.pairedHosts.orEmpty().isNotEmpty() && state !is HidConnectionState.Unsupported) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
         if (currentPage == ScreenPage.BT_SCAN) {
             refreshBtScanSections()
         }
@@ -2681,15 +2566,15 @@ class MainActivity : Activity() {
         }
 
         pairedListLayout.removeAllViews()
-        if (hosts.isEmpty() || settings.transportMode != TransportMode.BLUETOOTH_HID) {
+        if (hosts.isEmpty()) {
             pairedSectionLayout.visibility = View.GONE
             return
         }
         pairedSectionLayout.visibility = View.VISIBLE
         for (host in hosts) {
             val (tagIcon, _) = deviceTypeTag(host.majorClass)
-            val isConnected = hidMouseManager.currentState is HidConnectionState.Connected &&
-                host.address.equals(hidMouseManager.connectedDeviceAddress, ignoreCase = true)
+            val isConnected = hidState is HidConnectionState.Connected &&
+                host.address.equals(hidMouseManager?.connectedDeviceAddress, ignoreCase = true)
             val item = TextView(this).apply {
                 text = if (isConnected) "$tagIcon ${host.name} (已连)" else "$tagIcon ${host.name}"
                 setTextColor(if (isConnected) COLOR_ACCENT_GREEN else COLOR_TEXT_PRIMARY)
@@ -2703,7 +2588,7 @@ class MainActivity : Activity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(6) }
                 setOnClickListener {
-                    if (isConnected) hidMouseManager.disconnect() else hidMouseManager.connectToHost(host)
+                    if (isConnected) hidMouseManager?.disconnect() else hidMouseManager?.connectToHost(host)
                 }
             }
             pairedListLayout.addView(item)
@@ -2721,59 +2606,48 @@ class MainActivity : Activity() {
 
     @SuppressLint("MissingPermission")
     private fun requestDiscoverable() {
-        try {
-            val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
-                putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
-            }
-            startActivity(intent)
-        } catch (_: Exception) {
-            // ignore
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE), REQ_BT_DISCOVERABLE)
+            return
         }
-    }
-
-    private fun hasRequiredBluetoothPermissions(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
-                checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
+        runCatching {
+            startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120))
         }
     }
 
     private fun requestBtScanPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val missing = arrayOf(
-                Manifest.permission.BLUETOOTH_CONNECT,
-                Manifest.permission.BLUETOOTH_SCAN,
-                Manifest.permission.BLUETOOTH_ADVERTISE
-            ).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-            if (missing.isNotEmpty()) {
-                requestPermissions(missing.toTypedArray(), REQ_BT_SCAN_PERMISSION)
-                return
-            }
+        val required = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
         } else {
-            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), REQ_BT_SCAN_PERMISSION)
-                return
-            }
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
-        hidMouseManager.startScan()
+        val missing = required.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) {
+            requestPermissions(missing.toTypedArray(), REQ_BT_SCAN_PERMISSION)
+        } else {
+            beginBtScan()
+        }
+    }
+
+    private fun beginBtScan() {
+        val manager = hidMouseManager
+        if (manager == null || manager.currentState == HidConnectionState.Stopped) {
+            scanAfterBinding = true
+            startActiveTransport()
+        } else if (!manager.startScan()) {
+            Toast.makeText(this, "无法开始扫描，请检查系统蓝牙和权限", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun requestBluetoothPermissionsIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val missing = arrayOf(
-                Manifest.permission.BLUETOOTH_CONNECT,
-                Manifest.permission.BLUETOOTH_ADVERTISE,
-                Manifest.permission.BLUETOOTH_SCAN
-            ).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-
-            if (missing.isNotEmpty()) {
-                requestPermissions(missing.toTypedArray(), REQ_BT_PERMISSIONS)
-                return
-            }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !BluetoothHidMouseManager.canConnect(this)) {
+            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), REQ_BT_PERMISSIONS)
+        } else {
+            startActiveTransport()
         }
-        startActiveTransport(allowPermissionPrompt = false)
     }
 
     private fun enableFullScreen() {
@@ -2954,7 +2828,7 @@ class MainActivity : Activity() {
         syncDeviceTypeUi()
         syncSettingsToUi()
         updateConnectionUi()
-        updatePairedHostsUi(hidMouseManager.pairedHosts)
+        updatePairedHostsUi(hidMouseManager?.pairedHosts.orEmpty())
         updateBtScanListUi(lastIsScanning, lastScannedDevices)
         switchTo(targetPage)
 
@@ -2976,6 +2850,7 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_BT_PERMISSIONS = 1001
         private const val REQ_BT_SCAN_PERMISSION = 1002
+        private const val REQ_BT_DISCOVERABLE = 1003
         private val COLOR_BG = Color.BLACK
         private val COLOR_SURFACE = Color.parseColor("#14181F")
         private val COLOR_SURFACE_VARIANT = Color.parseColor("#1E2430")
