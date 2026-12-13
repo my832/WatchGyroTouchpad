@@ -10,9 +10,6 @@
         android:anyDensity="true" />
 
     <uses-feature
-        android:name="android.hardware.type.watch"
-        android:required="false" />
-    <uses-feature
         android:name="android.hardware.sensor.gyroscope"
         android:required="true" />
     <uses-feature
@@ -39,6 +36,7 @@
         android:maxSdkVersion="30" />
 
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
 
@@ -52,9 +50,6 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.WatchGyroTouchpad">
 
-        <meta-data
-            android:name="com.google.android.wearable.standalone"
-            android:value="true" />
         <!-- 适配超宽/方形/圆形手表比例，防止系统强制兼容缩放产生黑边 -->
         <meta-data
             android:name="android.max_aspect"

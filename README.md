@@ -1,19 +1,39 @@
 # miaokongjianshu
 
-**用 Android 手机或手表控制电脑。** 手指滑动就能移动光标，横过手机可以用完整键盘，也能把常用游戏操作排到两只拇指够得着的位置。
+**把 Android 手机或手表变成蓝牙键鼠。** 手机底栏可直接切换触控板、键盘、手柄、遥控、翻页笔和自定义操作。手表提供全屏体感鼠标、演示计时和媒体控制。使用经典蓝牙 HID，电脑端不需要安装接收程序。
 
 [下载最新版](https://github.com/my832/miaokongjianshu/releases/latest) · [查看版本记录](https://github.com/my832/miaokongjianshu/releases)
 
 ## 选择安装包
 
-| 设备 | 4.12.2 安装包 | 适合的场景 |
+| 设备 | 4.13.0 安装包 | 适合的场景 |
 | --- | --- | --- |
-| Android 手机 | [miaokongjianshu-phone](https://github.com/my832/miaokongjianshu/releases/download/v4.12.2/miaokongjianshu-phone-v4.12.2.apk) | 触控板、完整键盘、游戏手柄、演示和自定义快捷键 |
-| 兼容的 Android / Wear OS 手表 | [miaokongjianshu-watch](https://github.com/my832/miaokongjianshu/releases/download/v4.12.2/miaokongjianshu-watch-v4.12.2.apk) | 抬腕移动光标、轻点选中、演示翻页和媒体控制 |
+| Android 手机 | [miaokongjianshu-phone](https://github.com/my832/miaokongjianshu/releases/download/v4.13.0/miaokongjianshu-phone-v4.13.0.apk) | 触控板、完整键盘、游戏手柄、演示和自定义快捷键 |
+| 兼容的 Android / Wear OS 手表 | [miaokongjianshu-watch](https://github.com/my832/miaokongjianshu/releases/download/v4.13.0/miaokongjianshu-watch-v4.13.0.apk) | 抬腕移动光标、轻点选中、演示翻页和媒体控制 |
 
 需要 Android 9 或以上版本、陀螺仪和支持经典蓝牙 HID Device 的系统。电脑端使用系统蓝牙配对，无需额外安装接收程序。部分厂商会限制 HID 功能，系统版本达到要求仍可能无法连接。
 
-## 从三个入口开始
+## 4.13.0 操作指南
+
+### 常用手势
+
+手机选择「键鼠遥控」后，主触控板、全屏触控板、竖屏键盘上方及横屏键盘侧边触控板共用以下手势。
+
+| 手势或开关 | 效果 |
+| --- | --- |
+| 单指滑动、轻点、双击 | 移动、左键、双击 |
+| 长按后移动 / 直接松开 | 拖拽 / 右键 |
+| 双指轻点 / 上下滑动 | 右键 / 滚动 |
+| 双指向右 / 向左滑动 | 后退 / 前进（Alt + 左右方向键） |
+| 双指张开 / 捏合 | 放大 / 缩小（Ctrl + 等号或减号） |
+| 精细模式 | 触控速度切换为当前设定的四分之一，体感速度不变 |
+
+横滑和缩放需要电脑上的程序支持相应快捷键。在「触控板 → 手势」可关闭这两项，保留双指轻点和滚动。触摸屏设备模式只发送单点绝对坐标，不发送此处的键鼠快捷键。
+
+### 演示与媒体
+
+手机进入「翻页笔」，手表进入「演示与媒体」。点击「计时」开始，点时间区域可选择 3 至 60 分钟内的预设目标；支持暂停、继续与重置。到时会在计时界面提示，振动取决于设备和当前反馈设置。计时在设备本地进行，不会读取电脑上的 PPT 状态，退出应用进程后不保留。
+
 
 ### 触控板
 
@@ -21,7 +41,11 @@
 
 ### 键盘
 
-竖屏保留触控区，适合临时输入和快捷键。选择「横屏全键盘」使用功能键、方向键和组合键。打开侧边触控板后，拖动分隔条即可调整宽度。批量发送文本支持英文、数字及半角符号，中文输入可配合电脑端输入法。
+竖屏保留触控区，适合临时输入和快捷键。选择「横屏全键盘」使用功能键、方向键和组合键。打开侧边触控板后，拖动分隔条即可调整宽度。
+
+「发送文本」会先校验整段输入，再逐键发送。一次最多 2000 个英文、数字、半角符号或换行与制表符；换行和制表符分别模拟 Enter 和 Tab，发送前会提示。请先在电脑上选中输入框，使用美式英文键盘布局。蓝牙 HID 不直接输入中文，需要时请在电脑端使用拼音输入法。
+
+进度表示本机蓝牙接口已接收的按键，不代表目标程序已显示文字。如果停止或断开，当前对话框会保留未确认的部分；继续前请核对电脑端最后一个字符，避免重复。输入框内容不作为历史记录保存。
 
 ### 手柄
 
@@ -52,4 +76,10 @@
 .\gradlew.bat assemblePhoneDebug assembleWatchDebug
 ~~~
 
-两个构建变体共用 app/src/main。产物分别位于 app/build/outputs/apk/phone/debug 和 app/build/outputs/apk/watch/debug。自行构建的签名可能与发行包不同，覆盖安装前请先确认签名一致。
+如需构建启用压缩的 Release 变体，可使用：
+
+~~~powershell
+.\gradlew.bat assemblePhoneRelease assembleWatchRelease
+~~~
+
+两个构建变体共用 app/src/main。产物分别位于 app/build/outputs/apk/phone/debug 和 app/build/outputs/apk/watch/debug。Release 产物位于相应设备目录下的 release 文件夹。为了兼容原有安装，本工程沿用已有 Gradle 签名配置（本机 Android 调试签名），仓库不包含签名文件。自行构建时签名一般与发行包不同，覆盖安装前请确认包名和签名都一致。

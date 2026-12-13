@@ -51,6 +51,10 @@ import com.watch.gyrotouchpad.hid.DiscoveredDevice
 import com.watch.gyrotouchpad.hid.HidConnectionService
 import com.watch.gyrotouchpad.hid.HidConnectionState
 import com.watch.gyrotouchpad.hid.HidKeyMapper
+import com.watch.gyrotouchpad.hid.TextPlan
+import com.watch.gyrotouchpad.model.TrackpadGesture
+import com.watch.gyrotouchpad.model.PresentationClock
+import com.watch.gyrotouchpad.ui.PresentationTimerView
 import com.watch.gyrotouchpad.hid.PairedHost
 import com.watch.gyrotouchpad.model.CustomMacro
 import com.watch.gyrotouchpad.model.HidDeviceType
@@ -100,9 +104,8 @@ class MainActivity : Activity() {
     private val hidObserver = object : BluetoothHidMouseManager.Observer {
         override fun onStateChanged() {
             if (hidState !is HidConnectionState.Connected) {
-                mainHandler.removeCallbacks(sendNextTextKey)
-                pendingTextKeys.clear()
-                textSendScheduled = false
+                stopText("连接已断开，请核对电脑端最后一个字符")
+                if (::touchpadCanvasView.isInitialized) touchpadCanvasView.cancelInteraction()
                 phoneRemotePanel?.releaseHeldControls()
                 heldKeyboardKeys.clear()
                 resetGamepadState()
@@ -138,6 +141,7 @@ class MainActivity : Activity() {
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
+            stopText("蓝牙服务已中断")
             hidMouseManager?.removeObserver(hidObserver)
             hidMouseManager = null
             updateBtScanListUi(false, emptyList())
@@ -154,9 +158,13 @@ class MainActivity : Activity() {
     private var toneGenerator: ToneGenerator? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val heldKeyboardKeys = linkedSetOf<Int>()
-    private val pendingTextKeys = ArrayDeque<Pair<Int, Int>>()
+    private val presentationClock = PresentationClock()
+    private val padPrefs by lazy { getSharedPreferences("gesture_deck", MODE_PRIVATE) }
+    private var textJob: TextPlan? = null
+    private var acceptedChars = 0
+    private var textSession = 0L
     private val sendNextTextKey = Runnable { dispatchNextTextKey() }
-    private var textSendScheduled = false
+    private val textTimeout = Runnable { stopText("蓝牙响应超时，请核对电脑端最后一个字符") }
 
     private var currentPage: ScreenPage = ScreenPage.HOME
     private var settings: TouchpadSettings = TouchpadSettings()
@@ -328,15 +336,16 @@ class MainActivity : Activity() {
     override fun onPause() {
         activityResumed = false
         super.onPause()
-        mainHandler.removeCallbacks(sendNextTextKey)
-        pendingTextKeys.clear()
-        textSendScheduled = false
+        stopText("已暂停，请核对电脑端最后一个字符")
+        touchpadCanvasView.cancelInteraction()
         gyroController.stopTracking()
         phoneRemotePanel?.releaseHeldControls()
         heldKeyboardKeys.clear()
         sendHeldKeyboardReport()
         resetGamepadState()
         dispatchLeftHold(false)
+        dispatchRightHold(false)
+        hidMouseManager?.setMiddleButton(false)
     }
 
     override fun onDestroy() {
@@ -529,6 +538,11 @@ class MainActivity : Activity() {
             }
         }
         val animatePage = currentPage != page
+        if (animatePage) {
+            touchpadCanvasView.cancelInteraction()
+            phoneRemotePanel?.releaseHeldControls()
+            stopText("已离开当前页面")
+        }
         currentPage = page
         homePageView.showWithTransition(page == ScreenPage.HOME, animatePage)
         touchpadPageView.showWithTransition(page == ScreenPage.TOUCHPAD, animatePage)
@@ -646,6 +660,14 @@ class MainActivity : Activity() {
                     if (sent) triggerFeedback(isLong = false)
                 }
             },
+            onCancelText = { stopText("已停止，请核对电脑端最后一个字符") },
+            onBrowserGesture = ::dispatchBrowserGesture,
+            onGestureConfig = { fine, shortcuts ->
+                padPrefs.edit().putBoolean("precision", fine).putBoolean("shortcuts", shortcuts).apply()
+                applyGestures()
+                triggerFeedback(isLong = false)
+            },
+            presentationClock = presentationClock,
             onSelectVolumeKeyMode = { anchor -> showVolumeKeyModePopup(anchor) },
             onSaveMacro = { macro: CustomMacro ->
                 val list = macroRepository.upsert(macro)
@@ -681,8 +703,21 @@ class MainActivity : Activity() {
         when (hidState) {
             HidConnectionState.PermissionRequired -> requestBluetoothPermissionsIfNeeded()
             is HidConnectionState.Connected -> switchTo(ScreenPage.BT_SCAN)
-            HidConnectionState.BluetoothOff -> runCatching { startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) }
-                .onFailure { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+            HidConnectionState.BluetoothOff -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                    requestBluetoothPermissionsIfNeeded()
+                    return
+                }
+                try {
+                    startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                } catch (_: SecurityException) {
+                    requestBluetoothPermissionsIfNeeded()
+                } catch (_: android.content.ActivityNotFoundException) {
+                    runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+                        .onFailure { Toast.makeText(this, "请在系统设置中开启蓝牙", Toast.LENGTH_SHORT).show() }
+                }
+            }
             HidConnectionState.Unsupported -> startActiveTransport()
             HidConnectionState.WaitingForHost -> switchTo(ScreenPage.BT_SCAN)
             else -> {
@@ -739,7 +774,33 @@ class MainActivity : Activity() {
         hidMouseManager?.sendKeyboardReport(report)
     }
 
+    private fun applyGestures() {
+        val fine = padPrefs.getBoolean("precision", false)
+        val shortcuts = padPrefs.getBoolean("shortcuts", true)
+        val combo = settings.hidDeviceType == HidDeviceType.COMBO_KB_MOUSE
+        phoneRemotePanel?.applyGestureOptions(fine, shortcuts, combo)
+        if (::touchpadCanvasView.isInitialized) {
+            touchpadCanvasView.shortcutGesture = ::dispatchBrowserGesture
+            touchpadCanvasView.precision = fine && combo && !isWatch
+            touchpadCanvasView.shortcutsEnabled = shortcuts && combo && !isWatch
+        }
+    }
+
+    private fun dispatchBrowserGesture(action: TrackpadGesture.Action) {
+        if (settings.hidDeviceType != HidDeviceType.COMBO_KB_MOUSE || textJob != null ||
+            heldKeyboardKeys.isNotEmpty()) return
+        when (action) {
+            TrackpadGesture.Action.BACK -> dispatchKeyTap(0x25, HidKeyMapper.MOD_ALT)
+            TrackpadGesture.Action.FORWARD -> dispatchKeyTap(0x27, HidKeyMapper.MOD_ALT)
+            TrackpadGesture.Action.ZOOM_IN -> dispatchKeyTap(0xBB, HidKeyMapper.MOD_CTRL)
+            TrackpadGesture.Action.ZOOM_OUT -> dispatchKeyTap(0xBD, HidKeyMapper.MOD_CTRL)
+            else -> return
+        }
+        triggerFeedback(isLong = false)
+    }
+
     private fun dispatchKeyTap(vkCode: Int, modifierMask: Int) {
+        if (textJob != null) return
         if (modifierMask == 0 && HidKeyMapper.toConsumerUsage(vkCode) != null) {
             hidMouseManager?.sendKeyTap(vkCode, modifierMask)
             return
@@ -749,6 +810,7 @@ class MainActivity : Activity() {
     }
 
     private fun dispatchKeyState(vkCode: Int, down: Boolean) {
+        if (textJob != null) return
         if (down) heldKeyboardKeys.add(vkCode) else heldKeyboardKeys.remove(vkCode)
         sendHeldKeyboardReport()
     }
@@ -773,46 +835,80 @@ class MainActivity : Activity() {
     }
 
     private fun dispatchText(text: String): Boolean {
-        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
-        val keys = ArrayList<Pair<Int, Int>>(normalized.length)
-        HidKeyMapper.sendAsciiViaHid(normalized) { vk, modifier -> keys.add(vk to modifier) }
-        if (keys.size != normalized.length) {
-            Toast.makeText(this, "蓝牙文本只支持英文字母、数字和半角符号", Toast.LENGTH_LONG).show()
+        val plan = TextPlan.prepare(text)
+        val error = when {
+            textJob != null -> "上一段文字尚未发送完毕"
+            plan.text.isEmpty() -> "请输入文字"
+            plan.text.length > TextPlan.LIMIT -> "每次最多发送 2000 个字符"
+            !plan.valid -> "第 " + (plan.invalidAt + 1) + " 个字符不支持，请使用英文、数字或半角符号"
+            settings.hidDeviceType != HidDeviceType.COMBO_KB_MOUSE -> "请先切换为键鼠遥控"
+            !isTextHostConnected() -> "请先连接电脑"
+            heldKeyboardKeys.isNotEmpty() -> "请先松开键盘按键"
+            else -> null
+        }
+        if (error != null) {
+            Toast.makeText(this, error, Toast.LENGTH_LONG).show()
             return false
         }
-        if (settings.hidDeviceType != HidDeviceType.COMBO_KB_MOUSE) {
-            Toast.makeText(this, "请先切换为键鼠遥控，再发送文字", Toast.LENGTH_SHORT).show()
-            return false
-        }
-        if (!isTextHostConnected()) {
-            Toast.makeText(this, "请先连接电脑，再发送文字", Toast.LENGTH_SHORT).show()
-            return false
-        }
-        pendingTextKeys.addAll(keys)
-        if (!textSendScheduled) {
-            textSendScheduled = true
-            mainHandler.post(sendNextTextKey)
-        }
+        textJob = plan
+        textSession++
+        acceptedChars = 0
+        // Let any earlier UI key-up finish before the first character.
+        mainHandler.postDelayed(sendNextTextKey, 45L)
         return true
     }
 
-    private fun isTextHostConnected(): Boolean =
+    private fun isTextHostConnected(): Boolean = activityResumed &&
         hidState is HidConnectionState.Connected && settings.hidDeviceType == HidDeviceType.COMBO_KB_MOUSE
 
+    private fun stopText(message: String? = null) {
+        val plan = textJob ?: return
+        textJob = null
+        textSession++
+        mainHandler.removeCallbacks(sendNextTextKey)
+        mainHandler.removeCallbacks(textTimeout)
+        hidMouseManager?.sendKeyboardReport(ByteArray(8))
+        val displayed = phoneRemotePanel?.reportTextProgress(acceptedChars, plan.keys.size, message) ?: false
+        if (!displayed && message != null && activityResumed) {
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun dispatchNextTextKey() {
-        val (vk, modifier) = pendingTextKeys.removeFirstOrNull() ?: run {
-            textSendScheduled = false
+        val plan = textJob ?: return
+        val manager = hidMouseManager
+        if (manager == null || !isTextHostConnected()) {
+            stopText("蓝牙连接已断开")
             return
         }
-        if (!isTextHostConnected()) {
-            pendingTextKeys.clear()
-            textSendScheduled = false
-            Toast.makeText(this, "蓝牙连接已断开，文字发送中止", Toast.LENGTH_SHORT).show()
-            return
+        val id = textSession
+        val (vk, mod) = plan.keys[acceptedChars]
+        mainHandler.postDelayed(textTimeout, 2300L)
+        manager.sendTextReport(HidKeyMapper.buildKeyboardReport(vk, mod, true)) down@{ accepted ->
+            if (textJob !== plan || id != textSession) return@down
+            if (!accepted) {
+                stopText("发送中断，请检查蓝牙连接")
+                return@down
+            }
+            mainHandler.postDelayed(release@{
+                if (textJob !== plan || id != textSession) return@release
+                manager.sendTextReport(ByteArray(8)) up@{ released ->
+                    if (textJob !== plan || id != textSession) return@up
+                    mainHandler.removeCallbacks(textTimeout)
+                    if (!released) {
+                        stopText("按键释放失败，请核对电脑端最后一个字符")
+                        return@up
+                    }
+                    acceptedChars++
+                    if (acceptedChars == plan.keys.size) {
+                        stopText()
+                    } else {
+                        phoneRemotePanel?.reportTextProgress(acceptedChars, plan.keys.size, null)
+                        mainHandler.postDelayed(sendNextTextKey, 14L)
+                    }
+                }
+            }, 25L)
         }
-        dispatchKeyTap(vk, modifier)
-        // Leave enough time for the HID key-up before sending the next character.
-        mainHandler.postDelayed(sendNextTextKey, 35L)
     }
 
     // ==================== 手表端一级界面：主页 ====================
@@ -831,7 +927,8 @@ class MainActivity : Activity() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(8), dp(12), dp(8), dp(26))
+            val edge = if (resources.configuration.isScreenRound) dp(16) else dp(9)
+            setPadding(edge, dp(16), edge, dp(28))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -839,7 +936,10 @@ class MainActivity : Activity() {
         }
 
         container.addView(TextView(this).apply {
-            text = "妙控键鼠"
+            text = getString(R.string.app_name)
+            isSingleLine = true
+            maxWidth = dp(146)
+            setAutoSizeTextTypeUniformWithConfiguration(10, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
             setTextColor(COLOR_TEXT_PRIMARY)
             textSize = 15.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -891,7 +991,8 @@ class MainActivity : Activity() {
 
         // 主入口 1：进入全屏触控板（依旧保持完整全屏！）
         container.addView(TextView(this).apply {
-            text = "进入全屏触控板"
+            text = "体感鼠标"
+            contentDescription = "进入全屏体感触控板"
             setTextColor(Color.parseColor("#001E2B"))
             textSize = 14.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -904,7 +1005,7 @@ class MainActivity : Activity() {
 
         // 主入口 2：手表快捷遥控（PPT 翻页 / 音量 / 滚轮 / 媒体）
         container.addView(TextView(this).apply {
-            text = "快捷遥控 (PPT / 音量)"
+            text = "演示与媒体"
             setTextColor(COLOR_ACCENT_GREEN)
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
@@ -944,7 +1045,7 @@ class MainActivity : Activity() {
 
         // 主入口 4：设置
         container.addView(TextView(this).apply {
-            text = "设置（灵敏度 / 防抖 / 连接）"
+            text = "设置与校准"
             setTextColor(COLOR_TEXT_PRIMARY)
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -1010,7 +1111,8 @@ class MainActivity : Activity() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(10), dp(12), dp(10), dp(24))
+            val edge = if (resources.configuration.isScreenRound) dp(14) else dp(9)
+            setPadding(edge, dp(15), edge, dp(32))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1026,12 +1128,14 @@ class MainActivity : Activity() {
             setOnClickListener { switchTo(ScreenPage.HOME) }
         })
 
+        container.addView(PresentationTimerView(this, true, presentationClock, ::triggerDoubleFeedback),
+            LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(7) })
         // PPT 翻页
         val r1 = buildRow()
-        r1.addView(watchKeyBtn("◀ 上一页", COLOR_SURFACE_VARIANT, COLOR_TEXT_PRIMARY, 1f, dp(4)) {
+        r1.addView(watchKeyBtn("‹ 上一页", COLOR_SURFACE_VARIANT, COLOR_TEXT_PRIMARY, 1f, dp(4)) {
             dispatchKeyTap(0x21, 0)
         })
-        r1.addView(watchKeyBtn("下一页 ▶", COLOR_ACCENT_GREEN, Color.parseColor("#001E2B"), 1f, 0) {
+        r1.addView(watchKeyBtn("下一页 ›", COLOR_ACCENT_GREEN, Color.parseColor("#001E2B"), 1f, 0) {
             dispatchKeyTap(0x22, 0)
         })
         container.addView(r1)
@@ -1070,6 +1174,15 @@ class MainActivity : Activity() {
             dispatchKeyTap(0x1B, 0)
         })
         container.addView(r4)
+        container.addView(spacer(8))
+        val track = buildRow()
+        track.addView(watchKeyBtn("上一曲", COLOR_SURFACE, COLOR_TEXT_PRIMARY, 1f, dp(4)) {
+            dispatchKeyTap(0xB1, 0)
+        })
+        track.addView(watchKeyBtn("下一曲", COLOR_SURFACE, COLOR_TEXT_PRIMARY, 1f, 0) {
+            dispatchKeyTap(0xB0, 0)
+        })
+        container.addView(track)
 
         scroll.addView(container)
         return scroll
@@ -1084,6 +1197,8 @@ class MainActivity : Activity() {
         onClick: () -> Unit
     ): TextView = TextView(this).apply {
         text = label
+        maxLines = 1
+        setAutoSizeTextTypeUniformWithConfiguration(9, 13, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
         setTextColor(fg)
         textSize = 12.5f
         typeface = Typeface.DEFAULT_BOLD
@@ -1543,6 +1658,7 @@ class MainActivity : Activity() {
             touchpadCanvasView.absoluteTouchMode = isTouchMode
         }
         phoneRemotePanel?.setAbsoluteTouchMode(isTouchMode)
+        applyGestures()
 
         for ((type, card) in deviceTypeCards) {
             val selected = (type == active)
@@ -2651,7 +2767,7 @@ class MainActivity : Activity() {
         val typeShort = settings.hidDeviceType.shortLabel
         val fullscreenExit = if (isWatch) "‹ 返回主页" else "‹ 退出全屏"
 
-        modeQuickSwitchBtn.text = "经典 HID · ${typeShort} ›"
+        modeQuickSwitchBtn.text = typeShort + "  ›"
         val state = hidState
         onboardingOverlay?.updateConnection(state)
         val (color, label, subLabel) = when (state) {

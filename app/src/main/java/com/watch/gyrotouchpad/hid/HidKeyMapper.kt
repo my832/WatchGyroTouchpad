@@ -209,7 +209,7 @@ object HidKeyMapper {
     }
 
     /**
-     * 蓝牙 HID 模式下发送 ASCII 文本（非 ASCII 字符跳过，提示可用 Wi-Fi 模式直接发中文）
+     * 蓝牙 HID 模式下发送 ASCII 文本（调用方由 TextPlan 整体检查后才可发送）
      */
     fun sendAsciiViaHid(text: String, sendKey: (vkCode: Int, modifierMask: Int) -> Unit) {
         for (ch in text) {

@@ -7,6 +7,8 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.os.Build
+import android.os.SystemClock
+import com.watch.gyrotouchpad.model.TrackpadGesture
 import android.view.MotionEvent
 import android.view.View
 import com.watch.gyrotouchpad.model.UiStyle
@@ -91,6 +93,9 @@ class TouchpadView(
 
     @Volatile
     var absoluteTouchMode: Boolean = false
+        set(value) {
+            if (value != field) { cancelInteraction(); field = value; invalidate() }
+        }
 
     var compactButtonLabel: String? = null
         set(value) {
@@ -131,7 +136,15 @@ class TouchpadView(
     // 触屏滑动累加器（仅手机端启用）
     private var lastTouchX = 0f
     private var lastTouchY = 0f
-    private var scrollAccum = 0f
+    private val pair = TrackpadGesture()
+    private var absoluteId = -1
+    private var absoluteX = 0f
+    private var absoluteY = 0f
+    var shortcutGesture: ((TrackpadGesture.Action) -> Unit)? = null
+    var shortcutsEnabled = true
+    var precision = false
+        set(value) { field = value; invalidate() }
+    private val gain: Float get() = touchSensitivity * if (precision) .25f else 1f
     private var isMultiFingerScroll = false
 
     private val longPressRunnable = Runnable {
@@ -176,9 +189,49 @@ class TouchpadView(
     }
 
     override fun onDetachedFromWindow() {
+        cancelInteraction()
+        super.onDetachedFromWindow()
+    }
+
+    /** No delayed hold, click or residual finger can leak to the next page/host. */
+    fun cancelInteraction() {
         removeCallbacks(longPressRunnable)
         releaseLeftHoldIfActive(showFeedback = false)
-        super.onDetachedFromWindow()
+        pair.cancel()
+        lastTapUpMs = 0L
+        movedBeyondSlop = true
+        isMultiFingerScroll = false
+        if (absoluteId >= 0) {
+            absoluteId = -1
+            onAbsoluteTouch?.invoke(false, absoluteX, absoluteY)
+        }
+        parent?.requestDisallowInterceptTouchEvent(false)
+    }
+
+    private fun pairDistance(e: MotionEvent) =
+        hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1)) / density
+
+    private fun pairAction(action: TrackpadGesture.Action) {
+        when (action) {
+            TrackpadGesture.Action.NONE -> return
+            TrackpadGesture.Action.SCROLL -> onScrollDelta?.invoke(pair.notches)
+            TrackpadGesture.Action.RIGHT_CLICK -> {
+                onTouchDownFreeze()
+                onRightClick()
+                triggerFeedback("右键", UiTheme.accentText(), lastTouchX, lastTouchY)
+            }
+            else -> {
+                if (!shortcutsEnabled || shortcutGesture == null) return
+                shortcutGesture?.invoke(action)
+                val label = when (action) {
+                    TrackpadGesture.Action.ZOOM_IN -> "放大"
+                    TrackpadGesture.Action.ZOOM_OUT -> "缩小"
+                    TrackpadGesture.Action.BACK -> "后退"
+                    else -> "前进"
+                }
+                triggerFeedback(label, UiTheme.accentText(), lastTouchX, lastTouchY)
+            }
+        }
     }
 
     private fun beginDrag() {
@@ -218,32 +271,34 @@ class TouchpadView(
         rippleColor = color
         rippleX = x
         rippleY = y
-        rippleStartMs = System.currentTimeMillis()
+        rippleStartMs = SystemClock.uptimeMillis()
         postInvalidateOnAnimation()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.uptimeMillis()
         val isCompactBtn = compactButtonLabel != null
         if (absoluteTouchMode && width > 0 && height > 0) {
-            val xn = (event.x / width.toFloat()).coerceIn(0f, 1f)
-            val yn = (event.y / height.toFloat()).coerceIn(0f, 1f)
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    onTouchDownFreeze()
-                    onAbsoluteTouch?.invoke(true, xn, yn)
-                    triggerFeedback("触控按下", Color.parseColor("#38BDF8"))
-                    return true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    onAbsoluteTouch?.invoke(true, xn, yn)
-                    return true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    onAbsoluteTouch?.invoke(false, xn, yn)
-                    return true
+            // The descriptor advertises a single contact. Never jump to finger #2.
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                absoluteId = event.getPointerId(0)
+                parent?.requestDisallowInterceptTouchEvent(true)
+                onTouchDownFreeze()
+            }
+            val index = if (absoluteId >= 0) event.findPointerIndex(absoluteId) else -1
+            if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                cancelInteraction()
+            } else if (index >= 0) {
+                absoluteX = (event.getX(index) / width).coerceIn(0f, 1f)
+                absoluteY = (event.getY(index) / height).coerceIn(0f, 1f)
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                        onAbsoluteTouch?.invoke(true, absoluteX, absoluteY)
+                    MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP ->
+                        if (event.actionIndex == index) cancelInteraction()
                 }
             }
+            return true
         }
 
         when (event.actionMasked) {
@@ -263,7 +318,7 @@ class TouchpadView(
                 downTimeMs = now
                 lastTouchX = event.x
                 lastTouchY = event.y
-                scrollAccum = 0f
+                pair.cancel()
                 movedBeyondSlop = false
                 longPressPending = false
                 isDragging = false
@@ -282,30 +337,38 @@ class TouchpadView(
                 return true
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
-                if (enableTouchMove && event.pointerCount >= 2) {
-                    removeCallbacks(longPressRunnable)
-                    releaseLeftHoldIfActive(showFeedback = false)
-                    isMultiFingerScroll = true
-                    movedBeyondSlop = true
-                    lastTapUpMs = 0L
-                    lastTouchY = (event.getY(0) + event.getY(1)) * 0.5f
-                    scrollAccum = 0f
-                }
+                removeCallbacks(longPressRunnable)
+                val canTap = !movedBeyondSlop && !longPressPending && !isDragging &&
+                    !isDoubleTapPressActive && (now - downTimeMs) in 0L..225L
+                releaseLeftHoldIfActive(showFeedback = false)
+                lastTapUpMs = 0L
+                movedBeyondSlop = true
+                if (enableTouchMove && event.pointerCount == 2 && !isMultiFingerScroll) {
+                    lastTouchX = (event.getX(0) + event.getX(1)) * .5f
+                    lastTouchY = (event.getY(0) + event.getY(1)) * .5f
+                    pair.begin(lastTouchX / density, lastTouchY / density, pairDistance(event),
+                        now, canTap, shortcutsEnabled && shortcutGesture != null)
+                } else pair.cancel()
+                isMultiFingerScroll = true
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (isMultiFingerScroll && event.pointerCount == 2) {
+                    val endX = (event.getX(0) + event.getX(1)) * .5f / density
+                    val endY = (event.getY(0) + event.getY(1)) * .5f / density
+                    pairAction(pair.move(endX, endY, pairDistance(event), now, scrollSensitivity))
+                    pairAction(pair.end(now))
+                } else pair.cancel()
+                // Do not reinterpret the remaining finger as a new touch.
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (enableTouchMove && isMultiFingerScroll && event.pointerCount >= 2) {
-                    val avgY = (event.getY(0) + event.getY(1)) * 0.5f
-                    val dy = avgY - lastTouchY
-                    lastTouchY = avgY
-                    scrollAccum += dy
-                    val stepPx = dp((26f - scrollSensitivity.coerceAtMost(5) * 3.5f).coerceAtLeast(8f) - (scrollSensitivity - 5).coerceIn(0, 5) * 0.8f)
-                    if (abs(scrollAccum) >= stepPx) {
-                        val notches = (scrollAccum / stepPx).toInt()
-                        scrollAccum -= notches * stepPx
-                        if (notches != 0) {
-                            onScrollDelta?.invoke(notches)
-                        }
+                if (isMultiFingerScroll) {
+                    if (enableTouchMove && event.pointerCount == 2) {
+                        lastTouchX = (event.getX(0) + event.getX(1)) * .5f
+                        lastTouchY = (event.getY(0) + event.getY(1)) * .5f
+                        pairAction(pair.move(lastTouchX / density, lastTouchY / density,
+                            pairDistance(event), now, scrollSensitivity))
                     }
                     return true
                 }
@@ -335,12 +398,13 @@ class TouchpadView(
                     }
 
                     if (isDragging) {
-                        val dx = ((event.x - lastTouchX) * touchSensitivity).toInt()
-                        val dy = ((event.y - lastTouchY) * touchSensitivity).toInt()
+                        val dx = ((event.x - lastTouchX) * gain).toInt()
+                        val dy = ((event.y - lastTouchY) * gain).toInt()
                         if (abs(dx) >= 1 || abs(dy) >= 1) {
-                            lastTouchX += dx / touchSensitivity
-                            lastTouchY += dy / touchSensitivity
+                            lastTouchX += dx / gain
+                            lastTouchY += dy / gain
                             lastTouchSlideMs = now
+                            postInvalidateOnAnimation()
                             onTouchMoveDelta?.invoke(dx, dy)
                             onGyroDelta(dx, dy)
                         }
@@ -350,6 +414,7 @@ class TouchpadView(
                     val activeSlop = when {
                         isCompactBtn -> dp(36f)
                         lastTapUpMs > 0L && (now - lastTapUpMs) <= DOUBLE_TAP_MAX_INTERVAL_MS -> mediumDoubleTapSlopPx
+                        precision -> dp(5f)
                         else -> tapSlopPx
                     }
                     if (!movedBeyondSlop && hypot(event.x - downX, event.y - downY) > activeSlop) {
@@ -359,12 +424,13 @@ class TouchpadView(
                         lastTouchY = event.y
                     }
                     if (enableTouchMove && movedBeyondSlop) {
-                        val dx = ((event.x - lastTouchX) * touchSensitivity).toInt()
-                        val dy = ((event.y - lastTouchY) * touchSensitivity).toInt()
+                        val dx = ((event.x - lastTouchX) * gain).toInt()
+                        val dy = ((event.y - lastTouchY) * gain).toInt()
                         if (abs(dx) >= 1 || abs(dy) >= 1) {
-                            lastTouchX += dx / touchSensitivity
-                            lastTouchY += dy / touchSensitivity
+                            lastTouchX += dx / gain
+                            lastTouchY += dy / gain
                             lastTouchSlideMs = now
+                            postInvalidateOnAnimation()
                             onTouchMoveDelta?.invoke(dx, dy)
                             onGyroDelta(dx, dy)
                         }
@@ -421,10 +487,7 @@ class TouchpadView(
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
-                parent?.requestDisallowInterceptTouchEvent(false)
-                removeCallbacks(longPressRunnable)
-                releaseLeftHoldIfActive(showFeedback = false)
-                isMultiFingerScroll = false
+                cancelInteraction()
                 return true
             }
         }
@@ -436,7 +499,7 @@ class TouchpadView(
         if (width <= 0 || height <= 0) return
 
         val cx = width * 0.5f
-        val now = System.currentTimeMillis()
+        val now = SystemClock.uptimeMillis()
         var needNextFrame = false
 
         val btnLabel = compactButtonLabel
@@ -511,7 +574,7 @@ class TouchpadView(
         val borderInset = dp(2f)
         frameRect.set(borderInset, borderInset, width - borderInset, height - borderInset)
         if (frameRect.isEmpty) return
-        val corner = minOf(dp(16f), frameRect.width() * 0.5f, frameRect.height() * 0.5f)
+        val corner = minOf(dp(23f), frameRect.width() * 0.5f, frameRect.height() * 0.5f)
         val liquidGlass = UiTheme.currentStyle == UiStyle.LIQUID_GLASS
         if (UiTheme.isGlassActive) {
             val lensDrawn = liquidGlass && Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated &&
@@ -529,9 +592,9 @@ class TouchpadView(
             }
             dotGridPaint.color = Color.argb(38, 255, 255, 255)
         } else {
-            statusBadgePaint.color = Color.parseColor("#080C14")
+            statusBadgePaint.color = if (precision) 0xff0d2130.toInt() else 0xff0e1624.toInt()
             canvas.drawRoundRect(frameRect, corner, corner, statusBadgePaint)
-            dotGridPaint.color = Color.parseColor("#182336")
+            dotGridPaint.color = if (precision) 0xff235268.toInt() else 0xff233148.toInt()
         }
         frameClipPath.reset()
         frameClipPath.addRoundRect(frameRect, corner, corner, Path.Direction.CW)
@@ -554,7 +617,11 @@ class TouchpadView(
                 borderPaint.strokeWidth = dp(2.2f)
             }
         }
-        if (isDragging || longPressPending) canvas.drawRoundRect(frameRect, corner, corner, borderPaint)
+        if (!isDragging && !longPressPending) {
+            borderPaint.strokeWidth = dp(1.1f)
+            borderPaint.color = if (precision) UiTheme.accentText() else UiTheme.hairlineColor()
+        }
+        canvas.drawRoundRect(frameRect, corner, corner, borderPaint)
 
         val effectsClipSave = canvas.save()
         canvas.clipPath(frameClipPath)
@@ -638,12 +705,19 @@ class TouchpadView(
 
         val hint = if (absoluteTouchMode) {
             "绝对坐标触摸屏 · 单指点触与滑动控制"
+        } else if (precision) {
+            "精细移动  ·  ¼ 速度"
+        } else if (enableTouchMove && shortcutsEnabled && shortcutGesture != null) {
+            "双指轻点右键  ·  捏合缩放  ·  横滑切页"
         } else if (enableTouchMove) {
-            "单/双击左键 · 长按右键 · 长按移动拖拽 · 双指滚轮"
+            "双指滚动  ·  长按后移动拖拽"
         } else {
-            "单/双击左键 · 长按右键 · 长按移动拖拽"
+            "轻点左键  ·  长按右键"
         }
-        canvas.drawText(hint, cx, height - dp(12f), hintPaint)
+        hintPaint.color = if (precision) UiTheme.accentText() else 0xff90a1b9.toInt()
+        if (width > hintPaint.measureText(hint) + dp(28f) && height > dp(88f)) {
+            canvas.drawText(hint, cx, height - dp(16f), hintPaint)
+        }
 
         canvas.restoreToCount(effectsClipSave)
         if (needNextFrame) {

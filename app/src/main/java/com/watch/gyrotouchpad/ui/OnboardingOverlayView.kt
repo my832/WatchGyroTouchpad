@@ -54,7 +54,7 @@ class OnboardingOverlayView(
             "进入全屏触控板，轻转手腕控制方向。\n\n轻点选中，双击打开。长按后移动手腕可拖拽，原地长按再松手是右键。"
         ) else GuideStep(
             "用手指或体感移动",
-            "滑动触控板移动光标，双指滑动滚动页面。轻点选中，双击打开，长按后滑动可以拖拽。\n\n点顶部「体感」可开关空中鼠标。输入文字时默认暂停体感。"
+            "单指移动，轻点选中，双击打开。双指轻点是右键，上下滑滚动，左右滑切页，捏合可缩放。\n\n点顶部「体感」可开关空中鼠标。输入文字时默认暂停体感。"
         ))
         if (!isWatch) add(GuideStep(
             "选择音量键功能",
@@ -510,7 +510,7 @@ class OnboardingOverlayView(
     private fun renderStep() {
         val step = steps[currentStep]
         val accent = UiTheme.accentPrimary()
-        stepBadgeText.text = "妙控键鼠   ${currentStep + 1} / ${steps.size}"
+        stepBadgeText.text = "miaokongjianshu   ${currentStep + 1} / ${steps.size}"
         updateConnection(connection)
         scroll.post { scroll.scrollTo(0, 0) }
         if (isAttachedToWindow) {

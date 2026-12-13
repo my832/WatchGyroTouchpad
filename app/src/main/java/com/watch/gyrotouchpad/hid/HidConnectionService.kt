@@ -1,5 +1,7 @@
 package com.watch.gyrotouchpad.hid
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -31,12 +33,24 @@ class HidConnectionService : Service() {
             context = this,
             initialDeviceType = repository.load().hidDeviceType,
             lastHostAddress = repository.lastBtAddress,
-            onStateChanged = { if (foreground) notifications.notify(NOTIFICATION_ID, notification(it)) },
+            onStateChanged = ::refreshNotification,
             onHostConnected = { address, name, majorClass ->
                 repository.recordBtHistory(address, name, majorClass)
                 repository.lastBtAddress = address
             }
         )
+    }
+
+    private fun refreshNotification(state: HidConnectionState) {
+        if (!foreground) return
+        // The foreground connection does not require optional notification updates.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            notifications.notify(NOTIFICATION_ID, notification(state))
+        } catch (_: SecurityException) {
+            // The permission can be revoked between checking and posting.
+        }
     }
 
     override fun onBind(intent: Intent): Binder = binder

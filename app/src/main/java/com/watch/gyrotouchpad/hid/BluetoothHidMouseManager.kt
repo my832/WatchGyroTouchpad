@@ -432,7 +432,7 @@ class BluetoothHidMouseManager(
             }
         }
         val sdp = BluetoothHidDeviceAppSdpSettings(
-            "GyroRemote", "HID Remote Control", "WatchGyro",
+            "miaokongjianshu", "Bluetooth HID Remote", "miaokongjianshu",
             BluetoothHidDevice.SUBCLASS1_COMBO, HidKeyMapper.descriptorFor(type)
         )
         registration = callback
@@ -948,6 +948,28 @@ class BluetoothHidMouseManager(
 
     fun sendKeyboardReport(report: ByteArray) {
         sendRawReport(HidKeyMapper.REPORT_ID_KEYBOARD, report)
+    }
+
+    /**
+     * The platform confirms queue acceptance, not the contents of the remote text field.
+     * A result from a previous connection must never advance a new transfer.
+     */
+    @SuppressLint("MissingPermission")
+    fun sendTextReport(report: ByteArray, result: (Boolean) -> Unit) {
+        val session = reportSession
+        if (session == null || sendExecutor.isShutdown) {
+            mainHandler.post { result(false) }
+            return
+        }
+        runCatching {
+            sendExecutor.execute {
+                val accepted = runCatching {
+                    reportSession === session && hasBluetoothPermission() &&
+                        session.hid.sendReport(session.host, HidKeyMapper.REPORT_ID_KEYBOARD, report)
+                }.getOrDefault(false)
+                mainHandler.post { result(accepted && reportSession === session) }
+            }
+        }.onFailure { mainHandler.post { result(false) } }
     }
 
     fun sendKeyState(vkCode: Int, modifierMask: Int = 0, down: Boolean) {
