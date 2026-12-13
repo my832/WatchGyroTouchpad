@@ -64,6 +64,8 @@ import com.watch.gyrotouchpad.ui.OnboardingOverlayView
 import com.watch.gyrotouchpad.ui.PhoneRemotePanel
 import com.watch.gyrotouchpad.ui.TouchpadView
 import com.watch.gyrotouchpad.ui.UiTheme
+import com.watch.gyrotouchpad.ui.SettingsGlyph
+import com.watch.gyrotouchpad.ui.styleSettingsControls
 import com.watch.gyrotouchpad.ui.animatePanelIn
 import com.watch.gyrotouchpad.ui.showWithTransition
 import kotlin.math.roundToInt
@@ -96,6 +98,14 @@ class MainActivity : Activity() {
 
     private val hidObserver = object : BluetoothHidMouseManager.Observer {
         override fun onStateChanged() {
+            if (hidState !is HidConnectionState.Connected) {
+                mainHandler.removeCallbacks(sendNextTextKey)
+                pendingTextKeys.clear()
+                textSendScheduled = false
+                phoneRemotePanel?.releaseHeldControls()
+                heldKeyboardKeys.clear()
+                resetGamepadState()
+            }
             updateConnectionUi()
             if (scanAfterBinding && currentPage == ScreenPage.BT_SCAN && hidState != HidConnectionState.Stopped) {
                 scanAfterBinding = false
@@ -112,7 +122,9 @@ class MainActivity : Activity() {
         }
 
         override fun onConnectFailed(hostName: String, alreadyBonded: Boolean) {
-            if (activityResumed && !isFinishing) showBtConnectFailedDialog(hostName, alreadyBonded)
+            if (activityResumed && !isFinishing && currentPage == ScreenPage.BT_SCAN) {
+                showBtConnectFailedDialog(hostName, alreadyBonded)
+            }
         }
     }
 
@@ -157,6 +169,7 @@ class MainActivity : Activity() {
     private lateinit var deviceTypePageView: View
     private lateinit var settingsPageView: View
     private var phoneRemotePanel: PhoneRemotePanel? = null
+    private var resumeGuideAfterPicker = false
     private var onboardingOverlay: OnboardingOverlayView? = null
 
     // BT Scan UI refs (仿照 base.apk BtScanActivity)
@@ -210,6 +223,7 @@ class MainActivity : Activity() {
     private var touchSensValueText: TextView? = null
     private var touchSensSeekBar: SeekBar? = null
     private lateinit var scrollSensValueText: TextView
+    private lateinit var reverseScrollSwitch: Switch
     private lateinit var scrollSensSeekBar: SeekBar
     private lateinit var vibrationBtn: TextView
     private lateinit var keySoundSwitch: Switch
@@ -276,6 +290,9 @@ class MainActivity : Activity() {
         deviceTypePageView = buildDeviceTypeView()
         settingsPageView = buildSettingsView()
 
+        if (settings.uiStyle == UiStyle.LIQUID_GLASS) {
+            rootContainer.addView(frostedBackdrop(), FrameLayout.LayoutParams(-1, -1))
+        }
         rootContainer.addView(homePageView)
         rootContainer.addView(touchpadPageView)
         if (isWatch) {
@@ -292,7 +309,6 @@ class MainActivity : Activity() {
         syncDeviceTypeUi()
         syncSettingsToUi()
         switchTo(ScreenPage.HOME)
-        startActiveTransport(allowPermissionPrompt = true)
         if (!settingsRepository.hasCompletedOnboarding()) {
             showOnboardingGuide()
         }
@@ -365,8 +381,11 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         val guide = onboardingOverlay
         if (guide != null && guide.visibility == View.VISIBLE) {
+            if (guide.goBack()) return
             settingsRepository.setOnboardingCompleted(true)
             guide.visibility = View.GONE
+            setGuideAccessibility(false)
+            resumeControls()
             return
         }
         if (!isWatch && isGamepadFullscreenRequested) {
@@ -425,7 +444,20 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (grantResults.isEmpty() || grantResults.any { it != PackageManager.PERMISSION_GRANTED }) return
+        if (grantResults.isEmpty() || grantResults.any { it != PackageManager.PERMISSION_GRANTED }) {
+            updateConnectionUi()
+            val permission = permissions.firstOrNull { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+            if (permission != null && !shouldShowRequestPermissionRationale(permission) && !isFinishing) {
+                AlertDialog.Builder(this)
+                    .setTitle("需要蓝牙权限")
+                    .setMessage("在应用权限中允许附近设备。旧版系统扫描附近设备还需要位置权限。")
+                    .setPositiveButton("应用设置") { _, _ ->
+                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
+                    }
+                    .setNegativeButton("稍后", null).show()
+            }
+            return
+        }
         when (requestCode) {
             REQ_BT_PERMISSIONS -> startActiveTransport()
             REQ_BT_SCAN_PERMISSION -> if (currentPage == ScreenPage.BT_SCAN) beginBtScan()
@@ -454,6 +486,7 @@ class MainActivity : Activity() {
     }
 
     private fun shouldTrackGyro(): Boolean {
+        if (onboardingOverlay?.visibility == View.VISIBLE) return false
         return when {
             currentPage == ScreenPage.TOUCHPAD -> true
             !isWatch && currentPage == ScreenPage.HOME -> phoneRemotePanel?.shouldTrackGyroNow == true
@@ -467,9 +500,19 @@ class MainActivity : Activity() {
         } else if (page != ScreenPage.HOME && isLandscapeRequested) {
             setLandscapeMode(false)
         }
+        if (currentPage == ScreenPage.DEVICE_TYPE && page == ScreenPage.HOME && resumeGuideAfterPicker) {
+            switchTo(ScreenPage.BT_SCAN)
+            return
+        }
         if (currentPage == ScreenPage.BT_SCAN && page != ScreenPage.BT_SCAN) {
             scanAfterBinding = false
             hidMouseManager?.stopScan()
+            if (resumeGuideAfterPicker && page == ScreenPage.HOME) {
+                resumeGuideAfterPicker = false
+                setGuideAccessibility(true)
+                onboardingOverlay?.showWithTransition(true, animateEntrance = true)
+                onboardingOverlay?.bringToFront()
+            }
         }
         val animatePage = currentPage != page
         currentPage = page
@@ -510,7 +553,12 @@ class MainActivity : Activity() {
         val panel = PhoneRemotePanel(
             context = this,
             onStatusClick = { handleStatusClick() },
-            onOpenBtPicker = { switchTo(ScreenPage.BT_SCAN) },
+            onOpenBtPicker = {
+                switchTo(ScreenPage.BT_SCAN)
+                if (hidState == HidConnectionState.PermissionRequired || hidState == HidConnectionState.BluetoothOff) {
+                    handleStatusClick()
+                }
+            },
             onOpenDeviceType = { switchTo(ScreenPage.DEVICE_TYPE) },
             onEnterFullscreenTouchpad = { switchTo(ScreenPage.TOUCHPAD) },
             onOpenSettings = {
@@ -549,6 +597,7 @@ class MainActivity : Activity() {
                 dispatchMiddleClick()
                 triggerFeedback(isLong = false)
             },
+            onMiddleHoldChanged = { down -> hidMouseManager?.setMiddleButton(down) },
             onLeftHoldChanged = { down -> dispatchLeftHold(down) },
             onLongPressCue = { triggerFeedback(isLong = false) },
             onRightHoldChanged = ::dispatchRightHold,
@@ -608,8 +657,10 @@ class MainActivity : Activity() {
     private fun handleStatusClick() {
         when (hidState) {
             HidConnectionState.PermissionRequired -> requestBluetoothPermissionsIfNeeded()
-            is HidConnectionState.Connected -> hidMouseManager?.disconnect()
-            HidConnectionState.Unsupported -> showBtHelpDialog()
+            is HidConnectionState.Connected -> switchTo(ScreenPage.BT_SCAN)
+            HidConnectionState.BluetoothOff -> runCatching { startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) }
+                .onFailure { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+            HidConnectionState.Unsupported -> startActiveTransport()
             HidConnectionState.WaitingForHost -> switchTo(ScreenPage.BT_SCAN)
             else -> {
                 startActiveTransport()
@@ -643,7 +694,7 @@ class MainActivity : Activity() {
     }
 
     private fun dispatchScroll(wheel: Int) {
-        hidMouseManager?.scroll(wheel)
+        hidMouseManager?.scroll(if (settings.reverseScroll) -wheel else wheel)
     }
 
     private fun sendHeldKeyboardReport(extraKey: Int? = null, extraModifiers: Int = 0) {
@@ -706,6 +757,10 @@ class MainActivity : Activity() {
             Toast.makeText(this, "蓝牙文本只支持英文字母、数字和半角符号", Toast.LENGTH_LONG).show()
             return false
         }
+        if (settings.hidDeviceType != HidDeviceType.COMBO_KB_MOUSE) {
+            Toast.makeText(this, "请先切换为键鼠遥控，再发送文字", Toast.LENGTH_SHORT).show()
+            return false
+        }
         if (!isTextHostConnected()) {
             Toast.makeText(this, "请先连接电脑，再发送文字", Toast.LENGTH_SHORT).show()
             return false
@@ -718,7 +773,8 @@ class MainActivity : Activity() {
         return true
     }
 
-    private fun isTextHostConnected(): Boolean = hidState is HidConnectionState.Connected
+    private fun isTextHostConnected(): Boolean =
+        hidState is HidConnectionState.Connected && settings.hidDeviceType == HidDeviceType.COMBO_KB_MOUSE
 
     private fun dispatchNextTextKey() {
         val (vk, modifier) = pendingTextKeys.removeFirstOrNull() ?: run {
@@ -742,7 +798,7 @@ class MainActivity : Activity() {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_ALWAYS
-            background = UiTheme.createBackdropDrawable()
+            if (settings.uiStyle != UiStyle.LIQUID_GLASS) background = UiTheme.createBackdropDrawable()
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -922,7 +978,7 @@ class MainActivity : Activity() {
     private fun buildWatchRemoteView(): View {
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
-            background = UiTheme.createBackdropDrawable()
+            if (settings.uiStyle != UiStyle.LIQUID_GLASS) background = UiTheme.createBackdropDrawable()
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -1020,7 +1076,7 @@ class MainActivity : Activity() {
     // ==================== 二级界面：完整 100% 全屏陀螺仪触控板（手表/手机通用） ====================
     private fun buildTouchpadView(): View {
         val frame = FrameLayout(this).apply {
-            background = UiTheme.createBackdropDrawable()
+            if (settings.uiStyle != UiStyle.LIQUID_GLASS) background = UiTheme.createBackdropDrawable()
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -1099,7 +1155,7 @@ class MainActivity : Activity() {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_ALWAYS
-            background = UiTheme.createBackdropDrawable()
+            if (settings.uiStyle != UiStyle.LIQUID_GLASS) background = UiTheme.createBackdropDrawable()
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -1225,7 +1281,11 @@ class MainActivity : Activity() {
             background = pillDrawable(COLOR_ACCENT_CYAN, dp(16))
             layoutParams = LinearLayout.LayoutParams(0, dp(38), 1.3f).apply { marginEnd = dp(5) }
             setOnClickListener {
-                if (lastIsScanning) hidMouseManager?.stopScan() else requestBtScanPermission()
+                when {
+                    lastIsScanning -> hidMouseManager?.stopScan()
+                    hidState == HidConnectionState.BluetoothOff -> handleStatusClick()
+                    else -> requestBtScanPermission()
+                }
             }
         }
         actionRow.addView(btScanBtn)
@@ -1281,7 +1341,7 @@ class MainActivity : Activity() {
 
         // 分区 2：已配对（仿照 base.apk yipeidui）
         container.addView(TextView(this).apply {
-            text = "已配对（电脑优先显示 · 若连不上请取消配对重配）"
+            text = "已配对 · 点选电脑连接"
             setTextColor(COLOR_TEXT_SECONDARY)
             textSize = if (isWatch) 10.5f else 12f
             layoutParams = LinearLayout.LayoutParams(
@@ -1300,7 +1360,7 @@ class MainActivity : Activity() {
 
         // 分区 3：未配对（附近扫描设备，仿照 base.apk weipeidui）
         container.addView(TextView(this).apply {
-            text = "未配对（附近扫描设备 · 点击自动配对并连接）"
+            text = "附近设备 · 点选后确认配对"
             setTextColor(COLOR_TEXT_SECONDARY)
             textSize = if (isWatch) 10.5f else 12f
             layoutParams = LinearLayout.LayoutParams(
@@ -1330,7 +1390,7 @@ class MainActivity : Activity() {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_ALWAYS
-            background = UiTheme.createBackdropDrawable()
+            if (settings.uiStyle != UiStyle.LIQUID_GLASS) background = UiTheme.createBackdropDrawable()
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -1447,15 +1507,7 @@ class MainActivity : Activity() {
             syncDeviceTypeUi()
             updateConnectionUi()
             triggerFeedback(isLong = false)
-            AlertDialog.Builder(this)
-                .setTitle("切换设备类型")
-                .setMessage("已切换为「${chosen.label}」。如果电脑仍显示旧的设备类型，请在手机和电脑上取消原来的蓝牙配对，再重新连接。")
-                .setCancelable(false)
-                .setPositiveButton("去解绑") { _, _ ->
-                    runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
-                }
-                .setNegativeButton("知道了", null)
-                .show()
+            Toast.makeText(this, "已切换为「${chosen.label}」", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(this, "当前已是「${chosen.label}」", Toast.LENGTH_SHORT).show()
         }
@@ -1503,32 +1555,29 @@ class MainActivity : Activity() {
                 "1、搜索不到电脑蓝牙？\n" +
                     "请先在电脑「设置 -> 蓝牙」打开蓝牙开关并保持可见，再点「扫描附近设备」或用「可被发现」让电脑主动搜索手机/手表。\n\n" +
                     "2、已配对但点击电脑无法连接？\n" +
-                    "如果电脑曾配对过其他遥控应用或切换过设备类型，请进入手机和电脑的系统蓝牙设置中「取消配对/删除设备」，再重新配对。\n\n" +
-                    "3、手机/手表提示不支持经典 HID 怎么办？\n" +
-                    "此设备无法作为经典蓝牙键鼠连接。"
+                    "先唤醒电脑并关闭其他蓝牙遥控应用，再点设备重试。仅在切换设备类型后电脑仍显示旧类型时，才建议在两端取消配对后重配。\n\n" +
+                    "3、蓝牙键鼠服务启动失败？\n" +
+                    "请确认系统蓝牙已打开，点状态栏重试。若仍然失败，请检查手机或手表是否支持经典蓝牙 HID 设备模式。"
             )
             .setPositiveButton("我知道了", null)
             .show()
     }
 
     private fun showBtConnectFailedDialog(hostName: String, alreadyBonded: Boolean) {
-        if (alreadyBonded) {
-            AlertDialog.Builder(this)
-                .setTitle("连接「$hostName」未响应")
-                .setMessage(
-                    "该设备已被配对或曾更换设备类型，可能需要重新配对。操作流程如下：\n" +
-                        "1、进入手机与电脑的系统蓝牙设置；\n" +
-                        "2、找到「$hostName」并取消配对 / 删除设备；\n" +
-                        "3、回到本应用点击「扫描附近设备」重新配对连接。"
-                )
-                .setPositiveButton("去系统蓝牙") { _, _ ->
-                    runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
-                }
-                .setNegativeButton("取消", null)
-                .show()
+        val hint = if (alreadyBonded) {
+            "请确认电脑已唤醒、蓝牙已打开，并且没有其他遥控应用占用连接。"
         } else {
-            Toast.makeText(this, "连接「$hostName」超时，请确认电脑蓝牙已开启且在配对列表中", Toast.LENGTH_LONG).show()
+            "请让电脑保持可被发现，再次连接时在两台设备上确认配对。"
         }
+        AlertDialog.Builder(this)
+            .setTitle("未能连接「$hostName」")
+            .setMessage(hint)
+            .setPositiveButton("重试") { _, _ -> hidMouseManager?.retryFailedConnection() }
+            .setNeutralButton("系统蓝牙") { _, _ ->
+                runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun updateBtScanListUi(scanning: Boolean, devices: List<DiscoveredDevice>) {
@@ -1539,7 +1588,12 @@ class MainActivity : Activity() {
 
     private fun refreshBtScanSections() {
         if (!this::btScanBtn.isInitialized) return
-        btScanBtn.text = if (lastIsScanning) "停止扫描..." else "扫描附近设备"
+        btScanBtn.text = when {
+            lastIsScanning -> "停止扫描"
+            hidState == HidConnectionState.BluetoothOff -> "打开蓝牙"
+            hidState == HidConnectionState.PermissionRequired -> "授权并扫描"
+            else -> "扫描附近设备"
+        }
 
         val connectedAddr = hidMouseManager?.connectedDeviceAddress
         val isBtConnected = hidState is HidConnectionState.Connected
@@ -1591,7 +1645,11 @@ class MainActivity : Activity() {
         val remainingPaired = bondedList.filterNot { historyAddrSet.contains(it.address.uppercase()) }
         if (remainingPaired.isEmpty() && historyEntries.isEmpty()) {
             btPairedListLayout.addView(TextView(this).apply {
-                text = "暂无已配对蓝牙设备，请点击下方「扫描附近设备」或打开「系统蓝牙」配对电脑"
+                text = when (hidState) {
+                    HidConnectionState.PermissionRequired -> "授权后即可查看已配对的电脑。"
+                    HidConnectionState.BluetoothOff -> "打开蓝牙后会自动刷新设备列表。"
+                    else -> "首次连接时，在电脑上打开蓝牙设置，再点上方扫描按钮。也可以点「可被发现」，从电脑发起配对。"
+                }
                 setTextColor(COLOR_TEXT_SECONDARY)
                 textSize = if (isWatch) 11f else 12.5f
                 setPadding(dp(8), dp(4), dp(8), dp(4))
@@ -1681,7 +1739,12 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(6) }
-            setOnClickListener { onClick() }
+            val busy = hidState is HidConnectionState.Connecting
+            isEnabled = !busy || isConnecting
+            alpha = if (isEnabled) 1f else 0.55f
+            setOnClickListener {
+                if (isConnecting) hidMouseManager?.disconnect() else onClick()
+            }
             if (onLongClick != null) {
                 setOnLongClickListener { onLongClick() }
             }
@@ -1703,7 +1766,7 @@ class MainActivity : Activity() {
 
         val (statusLabel, statusColor) = when {
             isConnected -> "已连接 · 点此断开" to COLOR_ACCENT_GREEN
-            isConnecting -> "连接中..." to COLOR_ACCENT_AMBER
+            isConnecting -> "点此取消" to COLOR_ACCENT_AMBER
             actionOverride != null -> actionOverride to COLOR_ACCENT_CYAN
             else -> "点击连接" to COLOR_ACCENT_CYAN
         }
@@ -1737,16 +1800,41 @@ class MainActivity : Activity() {
     // ==================== 设置界面（五大分类折叠卡片） ====================
     private var returnToSettingsMenu: (() -> Unit)? = null
 
+    private fun frostedBackdrop() = View(this).apply {
+        background = object : android.graphics.drawable.Drawable() {
+            private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            override fun draw(c: android.graphics.Canvas) {
+                val w = bounds.width().toFloat()
+                val h = bounds.height().toFloat()
+                if (w < 1 || h < 1) return
+                fun glow(x: Float, y: Float, radius: Float, tint: Int) {
+                    paint.shader = android.graphics.RadialGradient(x*w, y*h, w*radius, tint, tint and 0xffffff, android.graphics.Shader.TileMode.CLAMP)
+                    c.drawCircle(x*w, y*h, w*radius, paint)
+                }
+                glow(0.1f, 0.18f, 0.66f, 0x86506d91.toInt())
+                glow(0.96f, 0.46f, 0.64f, 0x70615b85)
+                glow(0.32f, 0.94f, 0.69f, 0x66437377)
+            }
+            override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+            override fun setColorFilter(filter: android.graphics.ColorFilter?) { paint.colorFilter = filter }
+            override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            val radius = dp(22).toFloat()
+            setRenderEffect(android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.CLAMP))
+        }
+    }
+
     private fun buildSettingsView(expandStyleSection: Boolean = false): View {
         returnToSettingsMenu = null
         val hPad = if (isWatch) dp(8) else dp(16)
-        val topPad = if (isWatch) dp(10) else dp(44)
+        val topPad = if (isWatch) dp(10) else dp(32)
 
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_ALWAYS
-            background = UiTheme.createBackdropDrawable()
+            if (settings.uiStyle != UiStyle.LIQUID_GLASS) background = UiTheme.createBackdropDrawable()
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -1781,9 +1869,9 @@ class MainActivity : Activity() {
             setOnClickListener { returnToSettingsMenu?.invoke() ?: switchTo(ScreenPage.HOME) }
         })
         val settingsTitle = TextView(this).apply {
-            text = "参数设置"
+            text = "设置"
             setTextColor(COLOR_TEXT_PRIMARY)
-            textSize = if (isWatch) 14f else 17f
+            textSize = if (isWatch) 14f else 20f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -1799,27 +1887,29 @@ class MainActivity : Activity() {
         fun openCategory(title: String, detail: View) {
             categoryMenu.showWithTransition(false)
             activeDetail = detail
-            detail.showWithTransition(true, animateEntrance = true, horizontalDp = 7f)
+            detail.showWithTransition(true, animateEntrance = true, horizontalDp = 18f)
             settingsTitle.text = title
             scroll.scrollTo(0, 0)
             returnToSettingsMenu = {
                 activeDetail?.showWithTransition(false)
                 activeDetail = null
-                settingsTitle.text = "参数设置"
-                categoryMenu.showWithTransition(true, animateEntrance = true, horizontalDp = -7f)
+                settingsTitle.text = "设置"
+                categoryMenu.showWithTransition(true, animateEntrance = true, horizontalDp = -18f)
                 scroll.scrollTo(0, 0)
                 returnToSettingsMenu = null
             }
         }
 
         fun hairline(): View = View(this).apply {
-            setBackgroundColor(Color.parseColor("#1E293B"))
+            setBackgroundColor(UiTheme.hairlineColor())
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
                 topMargin = dp(10)
                 bottomMargin = dp(10)
             }
         }
 
+        var group: LinearLayout? = null
+        var section = 0
         fun addCategorySection(
             icon: String,
             title: String,
@@ -1828,25 +1918,36 @@ class MainActivity : Activity() {
             defaultExpanded: Boolean = false,
             buildContent: (LinearLayout) -> Unit
         ) {
-            val card = buildCard()
-
-            val header = buildRow().apply {
-                setPadding(dp(2), dp(2), dp(2), dp(2))
+            if (section in listOf(0, 2, 5)) {
+                if (!isWatch) categoryMenu.addView(TextView(this).apply {
+                    text = when (section) { 0 -> "外观与连接"; 2 -> "操控体验"; else -> "应用" }
+                    textSize = 13f
+                    setTextColor(COLOR_TEXT_SECONDARY)
+                    setPadding(dp(6), dp(16), 0, dp(8))
+                }) else categoryMenu.addView(spacer(6))
+                group = buildCard().apply {
+                    background = UiTheme.pillDrawable(UiTheme.cardFillColor(), dp(20).toFloat())
+                    setPadding(dp(3), dp(3), dp(3), dp(3))
+                }
+                categoryMenu.addView(group)
+            } else {
+                group!!.addView(View(this).apply { setBackgroundColor(UiTheme.hairlineColor()) },
+                    LinearLayout.LayoutParams(-1, 1).apply { marginStart = dp(if (isWatch) 42 else 64); marginEnd = dp(14) })
             }
-            header.addView(TextView(this).apply {
-                text = icon
-                textSize = if (isWatch) 15f else 18f
-                gravity = Gravity.CENTER
-                background = borderedRectDrawable(
-                    Color.argb(30, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)),
-                    Color.argb(110, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)),
-                    dp(11)
-                )
-                layoutParams = LinearLayout.LayoutParams(
-                    dp(if (isWatch) 30 else 36),
-                    dp(if (isWatch) 30 else 36)
-                ).apply { marginEnd = dp(10) }
-            })
+            section++
+            val header = buildRow().apply {
+                val pad = dp(if (isWatch) 6 else 13)
+                setPadding(pad, pad, pad, pad)
+                minimumHeight = dp(if (isWatch) 48 else 74)
+                background = UiTheme.pressablePillDrawable(Color.TRANSPARENT, dp(17).toFloat())
+            }
+            val side = dp(if (isWatch) 28 else 40)
+            header.addView(SettingsGlyph(this, icon, accentColor).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor((accentColor and 0xffffff) or 0x20000000)
+                    cornerRadius = dp(12).toFloat()
+                }
+            }, LinearLayout.LayoutParams(side, side).apply { marginEnd = dp(if (isWatch) 7 else 13) })
 
             val titleCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1855,13 +1956,14 @@ class MainActivity : Activity() {
             titleCol.addView(TextView(this).apply {
                 text = title
                 setTextColor(COLOR_TEXT_PRIMARY)
-                textSize = if (isWatch) 13f else 15f
+                textSize = if (isWatch) 13f else 16f
                 typeface = Typeface.DEFAULT_BOLD
             })
             titleCol.addView(TextView(this).apply {
                 text = subtitle
+                setPadding(0, dp(3), 0, 0)
                 setTextColor(COLOR_TEXT_SECONDARY)
-                textSize = if (isWatch) 10f else 11.5f
+                textSize = if (isWatch) 10f else 12.5f
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             })
@@ -1869,20 +1971,20 @@ class MainActivity : Activity() {
 
             val chevron = TextView(this).apply {
                 text = "›"
-                setTextColor(accentColor)
-                textSize = if (isWatch) 16f else 19f
+                setTextColor(COLOR_TEXT_SECONDARY)
+                textSize = if (isWatch) 17f else 23f
                 typeface = Typeface.DEFAULT_BOLD
                 setPadding(dp(8), 0, dp(4), 0)
             }
             header.addView(chevron)
-            card.addView(header)
+            group!!.addView(header)
 
             val detail = buildCard().apply {
                 visibility = View.GONE
+                if (!isWatch) setPadding(dp(17), dp(16), dp(17), dp(16))
                 buildContent(this)
             }
-            categoryMenu.addView(card)
-            categoryMenu.addView(spacer(10))
+            detail.styleSettingsControls()
             container.addView(detail)
             header.setOnClickListener { openCategory(title, detail) }
             if (defaultExpanded) openCategory(title, detail)
@@ -1892,7 +1994,7 @@ class MainActivity : Activity() {
         uiStyleCards.clear()
         uiStyleBadges.clear()
         addCategorySection(
-            icon = "✨",
+            icon = "3 7 12 2 21 7 12 12 3 7;3 12 12 17 21 12;3 17 12 22 21 17",
             title = "界面风格",
             subtitle = "当前：${settings.uiStyle.label}",
             accentColor = COLOR_ACCENT_CYAN,
@@ -1950,9 +2052,9 @@ class MainActivity : Activity() {
 
         // 1. 蓝牙与连接
         addCategorySection(
-            icon = "🔵",
+            icon = "5 6 18 17 12 22 12 2 18 7 5 18",
             title = "蓝牙与连接",
-            subtitle = "已配对设备 · 添加设备 · 模拟设备类型",
+            subtitle = "连接电脑与管理设备",
             accentColor = COLOR_ACCENT_CYAN
         ) { sec ->
             if (!isWatch) {
@@ -1993,9 +2095,9 @@ class MainActivity : Activity() {
 
         // 2. 灵敏度与手感
         addCategorySection(
-            icon = "🎚",
+            icon = "3 6 8 6;12 6 21 6;8 4 12 4 12 8 8 8 8 4;3 17 13 17;17 17 21 17;13 15 17 15 17 19 13 19 13 15",
             title = "灵敏度与手感",
-            subtitle = "体感灵敏度 · 防抖 · 触屏 · 滚轮",
+            subtitle = "体感、触控与滚轮方向",
             accentColor = COLOR_ACCENT_GREEN
         ) { sec ->
             // 空鼠灵敏度
@@ -2157,13 +2259,27 @@ class MainActivity : Activity() {
                 })
             }
             sec.addView(scrollSensSeekBar)
+            val direction = buildRow()
+            direction.addView(TextView(this).apply {
+                text = "反转滚轮方向"
+                textSize = if (isWatch) 12f else 15f
+                setTextColor(COLOR_TEXT_PRIMARY)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            reverseScrollSwitch = Switch(this).apply {
+                contentDescription = "反转滚轮方向"
+                setOnCheckedChangeListener { _, checked ->
+                    if (settings.reverseScroll != checked) updateSettings(settings.copy(reverseScroll = checked))
+                }
+            }
+            direction.addView(reverseScrollSwitch)
+            sec.addView(direction)
         }
 
         // 3. 陀螺仪与轴向
         addCategorySection(
-            icon = "🧭",
+            icon = "3 12 12 3 21 12 12 21 3 12;9 15 11 11 15 9 13 13 9 15",
             title = "陀螺仪与轴向",
-            subtitle = "静止零偏校准 · X/Y 方向反转",
+            subtitle = "校准与方向反转",
             accentColor = Color.parseColor("#A78BFA")
         ) { sec ->
             calibrateButton = TextView(this).apply {
@@ -2227,9 +2343,9 @@ class MainActivity : Activity() {
 
         // 4. 交互与反馈
         addCategorySection(
-            icon = "🔔",
+            icon = "3 10 7 10 10 3 14 21 17 12 21 12",
             title = "交互与反馈",
-            subtitle = "震动强度 · 提示音 · 实体音量键",
+            subtitle = "振动、提示音与音量键",
             accentColor = COLOR_ACCENT_AMBER
         ) { sec ->
             val vibRow = buildRow()
@@ -2320,7 +2436,7 @@ class MainActivity : Activity() {
 
         // 5. 关于与帮助
         addCategorySection(
-            icon = "👤",
+            icon = "4 5 20 5 20 17 12 17 7 21 7 17 4 17 4 5;9 9 15 9;9 13 12 13",
             title = "关于与帮助",
             subtitle = "检查更新 · 新手引导 · 重置",
             accentColor = COLOR_ACCENT_CYAN
@@ -2372,7 +2488,7 @@ class MainActivity : Activity() {
                 textSize = if (isWatch) 12f else 13.5f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                background = borderedRectDrawable(COLOR_SURFACE_VARIANT, Color.argb(120, 56, 189, 248), dp(14))
+                background = pillDrawable(COLOR_SURFACE_VARIANT, dp(14))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     if (isWatch) dp(36) else dp(40)
@@ -2397,6 +2513,9 @@ class MainActivity : Activity() {
                     val oldStyle = settings.uiStyle
                     val defaults = TouchpadSettings()
                     updateSettings(defaults)
+                    hidMouseManager?.switchDeviceType(defaults.hidDeviceType)
+                    syncDeviceTypeUi()
+                    updateConnectionUi()
                     calibrateButton.text = "陀螺仪静止校准"
                     if (oldStyle != defaults.uiStyle) {
                         applyUiStyle(defaults.uiStyle, showToast = false)
@@ -2412,11 +2531,25 @@ class MainActivity : Activity() {
         return scroll
     }
 
+    private fun setGuideAccessibility(visible: Boolean) {
+        for (i in 0 until rootContainer.childCount) {
+            val page = rootContainer.getChildAt(i)
+            if (page !== onboardingOverlay) {
+                page.importantForAccessibility = if (visible) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            }
+        }
+    }
+
     private fun showOnboardingGuide() {
+        setGuideAccessibility(true)
+        gyroController.stopTracking()
+        phoneRemotePanel?.releaseHeldControls()
         val existing = onboardingOverlay
         if (existing != null) {
             existing.syncSettings(settings)
             existing.resetToFirstStep()
+            existing.updateConnection(hidState)
             existing.showWithTransition(true, animateEntrance = true)
             existing.bringToFront()
             return
@@ -2430,17 +2563,28 @@ class MainActivity : Activity() {
                 syncSettingsToUi()
             },
             onFinish = { openBtPicker ->
-                settingsRepository.setOnboardingCompleted(true)
+                resumeGuideAfterPicker = openBtPicker
+                if (!openBtPicker) settingsRepository.setOnboardingCompleted(true)
                 onboardingOverlay?.visibility = View.GONE
+                setGuideAccessibility(false)
                 if (openBtPicker) {
                     switchTo(ScreenPage.BT_SCAN)
-                }
+                    when (hidState) {
+                        HidConnectionState.BluetoothOff, HidConnectionState.PermissionRequired -> handleStatusClick()
+                        else -> startActiveTransport(allowPermissionPrompt = true)
+                    }
+                } else resumeControls()
             }
         )
         onboardingOverlay = overlay
+        overlay.updateConnection(hidState)
         rootContainer.addView(overlay)
         overlay.bringToFront()
         overlay.animatePanelIn()
+    }
+
+    private fun resumeControls() {
+        if (activityResumed && shouldTrackGyro()) gyroController.startTracking()
     }
 
     private fun syncSettingsToUi() {
@@ -2453,6 +2597,7 @@ class MainActivity : Activity() {
         touchSensValueText?.text = String.format("%.1fx", settings.touchSensitivity)
         touchSensSeekBar?.progress = ((settings.touchSensitivity * 10f).roundToInt() - 5).coerceIn(0, 95)
 
+        reverseScrollSwitch.isChecked = settings.reverseScroll
         scrollSensValueText.text = "${settings.scrollSensitivity}档"
         scrollSensSeekBar.progress = (settings.scrollSensitivity - 1).coerceIn(0, TouchpadSettings.MAX_SCROLL_SENS - 1)
 
@@ -2490,6 +2635,7 @@ class MainActivity : Activity() {
 
         modeQuickSwitchBtn.text = "经典 HID · ${typeShort} ›"
         val state = hidState
+        onboardingOverlay?.updateConnection(state)
         val (color, label, subLabel) = when (state) {
             is HidConnectionState.Connected -> Triple(
                 COLOR_ACCENT_GREEN,
@@ -2499,7 +2645,7 @@ class MainActivity : Activity() {
             is HidConnectionState.Connecting -> Triple(
                 COLOR_ACCENT_AMBER,
                 if (state.pairing) "正在配对 ${state.hostName}…" else "正在连接 ${state.hostName}…",
-                "经典蓝牙 HID 握手连接中 · $typeLabel"
+                if (state.pairing) "在两台设备上确认配对" else "正在等待电脑响应 · $typeLabel"
             )
             is HidConnectionState.WaitingForHost -> Triple(
                 COLOR_ACCENT_CYAN,
@@ -2513,7 +2659,7 @@ class MainActivity : Activity() {
             )
             is HidConnectionState.BluetoothOff -> Triple(
                 Color.parseColor("#EF4444"),
-                "请先开启系统蓝牙",
+                "点击开启蓝牙",
                 "开启蓝牙后可直连已配对电脑"
             )
             is HidConnectionState.Initializing -> Triple(
@@ -2528,7 +2674,7 @@ class MainActivity : Activity() {
             )
             is HidConnectionState.Unsupported -> Triple(
                 Color.parseColor("#EF4444"),
-                "经典 HID 启动失败 · 点击查看帮助",
+                "经典 HID 启动失败 · 点击重试",
                 "确认系统支持经典蓝牙 HID，并关闭其他蓝牙遥控应用"
             )
         }
@@ -2545,7 +2691,11 @@ class MainActivity : Activity() {
             btConnectedDot.background = circleDrawable(color)
             btScanStatusText.text = label
             btScanSubStatusText.text = subLabel
-            btDisconnectBtn.visibility = if (isOk) View.VISIBLE else View.GONE
+            val busy = state is HidConnectionState.Connecting
+            btDisconnectBtn.visibility = if (isOk || busy) View.VISIBLE else View.GONE
+            btDisconnectBtn.text = if (busy) "取消" else "断开"
+            btScanBtn.isEnabled = !busy
+            btScanBtn.alpha = if (busy) 0.5f else 1f
         }
         touchpadStatusDot.background = circleDrawable(if (isOk) COLOR_ACCENT_GREEN else COLOR_ACCENT_AMBER)
         touchpadStatusLabel.text = pillTitle
@@ -2815,6 +2965,9 @@ class MainActivity : Activity() {
         deviceTypePageView = buildDeviceTypeView()
         settingsPageView = buildSettingsView(expandStyleSection = targetPage == ScreenPage.SETTINGS)
 
+        if (settings.uiStyle == UiStyle.LIQUID_GLASS) {
+            rootContainer.addView(frostedBackdrop(), FrameLayout.LayoutParams(-1, -1))
+        }
         rootContainer.addView(homePageView)
         rootContainer.addView(touchpadPageView)
         if (isWatch) {

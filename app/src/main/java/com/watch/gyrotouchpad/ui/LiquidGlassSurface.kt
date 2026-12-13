@@ -82,9 +82,11 @@ internal class LiquidGlassSurface(refract: Boolean) {
                 normal = normal / max(length(normal), 0.001);
                 float bevel = 1.0 - smoothstep(0.0, 13.0 * density, -distanceToEdge);
                 float2 samplePoint = pixel - normal * (bevel * bevel * 18.0 * density);
-                float2 blur = float2(2.0, 1.5) * density;
-                float3 glass = 0.5 * ambient(samplePoint) +
-                    0.25 * (ambient(samplePoint + blur) + ambient(samplePoint - blur));
+                float2 blur = float2(10.0, 6.0) * density;
+                float2 crossBlur = float2(-blur.y, blur.x);
+                float3 glass = 0.32 * ambient(samplePoint) +
+                    0.17 * (ambient(samplePoint + blur) + ambient(samplePoint - blur)
+                          + ambient(samplePoint + crossBlur) + ambient(samplePoint - crossBlur));
                 float vertical = clamp(0.5 + local.y / (2.0 * halfSize.y), 0.0, 1.0);
                 float lighting = clamp(dot(normal, float2(-0.55, -0.83)), 0.0, 1.0);
                 glass = mix(glass, float3(0.13, 0.14, 0.16), 0.28);

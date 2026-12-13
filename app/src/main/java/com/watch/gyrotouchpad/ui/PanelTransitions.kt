@@ -18,9 +18,9 @@ internal fun View.showWithTransition(show: Boolean, animateEntrance: Boolean = f
 internal fun View.animatePanelIn(horizontalDp: Float = 0f) {
     if (!isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled()) return
     val density = resources.displayMetrics.density
-    alpha = 0.72f
+    alpha = 0.55f
     translationX = horizontalDp * density
-    translationY = if (horizontalDp == 0f) 5f * density else 0f
-    animate().alpha(1f).translationX(0f).translationY(0f).setDuration(155)
-        .setInterpolator(DecelerateInterpolator()).start()
+    translationY = if (horizontalDp == 0f) 9f * density else 0f
+    animate().alpha(1f).translationX(0f).translationY(0f).setDuration(220)
+        .setInterpolator(DecelerateInterpolator(1.6f)).start()
 }

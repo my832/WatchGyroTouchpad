@@ -6,6 +6,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GamepadLayoutTest {
+    @Test
+    fun gameLayoutsHaveDistinctControlsAndSurviveSaving() {
+        val layouts = (5..14).map { id ->
+            val controls = GamepadControlItem.profileDefaults(id)
+            assertEquals(1, controls.count { it.kind == GamepadControlKind.JOYSTICK })
+            assertEquals(controls.size, controls.distinctBy { it.id }.size)
+            assertTrue(controls.all { it.label.isNotBlank() && it.xRatio in 0f..1f && it.yRatio in 0f..1f })
+            val stored = GamepadLayoutSerializer.serialize(controls)
+            assertEquals(controls, GamepadLayoutSerializer.deserialize(stored))
+            stored
+        }
+        assertEquals(10, layouts.distinct().size)
+    }
+
 
     @Test
     fun defaultControlsContain12DistinctValidControls() {

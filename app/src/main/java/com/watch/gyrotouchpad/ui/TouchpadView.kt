@@ -3,13 +3,10 @@ package com.watch.gyrotouchpad.ui
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Shader
 import android.os.Build
-import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import com.watch.gyrotouchpad.model.UiStyle
@@ -81,7 +78,6 @@ class TouchpadView(
     }
 
     private val glassLens by lazy { LiquidGlassSurface(refract = true) }
-    private var glassRim: LinearGradient? = null
     private val frameClipPath = Path()
     private val frameRect = RectF()
     private val badgeRect = RectF()
@@ -103,20 +99,6 @@ class TouchpadView(
         }
 
     private var lastTouchSlideMs = 0L
-    private var lastGyroMotionMs = 0L
-    private var gyroHighlighted = false
-    private val clearGyroHighlight = object : Runnable {
-        override fun run() {
-            val remainingMs = lastGyroMotionMs + GYRO_HIGHLIGHT_MS - SystemClock.uptimeMillis()
-            if (remainingMs > 0L && isShown) {
-                postDelayed(this, remainingMs)
-            } else {
-                gyroHighlighted = false
-                invalidate()
-            }
-        }
-    }
-
     private var rippleStartMs = 0L
     private var rippleX = -1f
     private var rippleY = -1f
@@ -171,11 +153,6 @@ class TouchpadView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        glassRim = if (w > 0 && h > 0) {
-            LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(
-                0xB5E1EFFF.toInt(), 0x6795AFD2, 0x917F9CC7.toInt()
-            ), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
-        } else null
         if (w <= 0 || h <= 0) {
             dotGridPoints = FloatArray(0)
             return
@@ -200,8 +177,6 @@ class TouchpadView(
 
     override fun onDetachedFromWindow() {
         removeCallbacks(longPressRunnable)
-        removeCallbacks(clearGyroHighlight)
-        gyroHighlighted = false
         releaseLeftHoldIfActive(showFeedback = false)
         super.onDetachedFromWindow()
     }
@@ -235,14 +210,6 @@ class TouchpadView(
             if (pendingDragGyroDist >= DRAG_GYRO_START_PX) {
                 beginDrag()
             }
-        }
-        if (compactButtonLabel != null || !isShown) return
-        lastGyroMotionMs = SystemClock.uptimeMillis()
-        // This rim has only two visual states. Sensor samples extend its lifetime without redrawing the lens.
-        if (!gyroHighlighted) {
-            gyroHighlighted = true
-            postInvalidateOnAnimation()
-            postDelayed(clearGyroHighlight, GYRO_HIGHLIGHT_MS)
         }
     }
 
@@ -586,20 +553,8 @@ class TouchpadView(
                 borderPaint.color = Color.argb(210, 245, 158, 11)
                 borderPaint.strokeWidth = dp(2.2f)
             }
-            gyroHighlighted -> {
-                borderPaint.color = Color.argb(95, 56, 189, 248)
-                borderPaint.strokeWidth = dp(1.4f)
-            }
-            else -> {
-                borderPaint.color = if (UiTheme.isGlassActive) Color.argb(150, 186, 210, 230) else Color.parseColor("#526781")
-                borderPaint.strokeWidth = dp(1.1f)
-                if (liquidGlass) {
-                    borderPaint.color = Color.WHITE
-                    borderPaint.shader = glassRim
-                }
-            }
         }
-        canvas.drawRoundRect(frameRect, corner, corner, borderPaint)
+        if (isDragging || longPressPending) canvas.drawRoundRect(frameRect, corner, corner, borderPaint)
 
         val effectsClipSave = canvas.save()
         canvas.clipPath(frameClipPath)
@@ -697,7 +652,6 @@ class TouchpadView(
     }
 
     companion object {
-        private const val GYRO_HIGHLIGHT_MS = 200L
         private const val FAST_DOUBLE_TAP_DOWN_MS = 280L
         private const val DOUBLE_TAP_MAX_INTERVAL_MS = 450L
         private const val LONG_PRESS_DELAY_MS = 360L

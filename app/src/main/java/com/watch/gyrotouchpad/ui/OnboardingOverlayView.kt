@@ -4,7 +4,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
+import com.watch.gyrotouchpad.hid.HidConnectionState
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -31,99 +31,43 @@ class OnboardingOverlayView(
 ) : FrameLayout(context) {
 
     private data class GuideStep(
-        val icon: String,
         val title: String,
         val body: String,
-        val accentHex: String,
         val showSensitivityPanel: Boolean = false
     )
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Float): Int = (v * density).roundToInt()
-
     private var workingSettings: TouchpadSettings = initialSettings
     private var suppressSliderEvents = false
-
-    private val steps: List<GuideStep> = if (isWatch) {
-        listOf(
-            GuideStep(
-                icon = "🔵",
-                title = "蓝牙直连电脑",
-                body = "点击主页「蓝牙设备选择」直连已配对电脑或平板，电脑端免装任何驱动，也支持切换 BLE 模式。",
-                accentHex = "#38BDF8"
-            ),
-            GuideStep(
-                icon = "🎯",
-                title = "抬腕体感与手势",
-                body = "进入「全屏触控板」摆动手腕移动光标：\n• 轻点屏幕 = 鼠标左键\n• 快速双击 = 双击左键\n• 长按约 0.4 秒松手 = 右键\n• 长按后晃动手腕 = 按住左键拖拽",
-                accentHex = "#34D399"
-            ),
-            GuideStep(
-                icon = "🎛",
-                title = "快捷遥控与设备切换",
-                body = "支持「快捷遥控」与三种模拟设备类型（键鼠遥控 / 游戏手柄 / 触摸屏）切换。",
-                accentHex = "#A78BFA"
-            ),
-            GuideStep(
-                icon = "🎚",
-                title = "个性化灵敏度设置",
-                body = "按习惯选择预设或滑动微调：",
-                accentHex = "#38BDF8",
-                showSensitivityPanel = true
-            ),
-            GuideStep(
-                icon = "✓",
-                title = "设置完成",
-                body = "点击开始使用，或前往连接蓝牙设备。",
-                accentHex = "#38BDF8"
-            )
+    private var connection: HidConnectionState = HidConnectionState.Initializing
+    private val scroll = ScrollView(context)
+    private val steps = listOf(
+        GuideStep(
+            "连接你的电脑",
+            "打开电脑蓝牙，在设备列表中点选电脑。首次连接时，请在两端确认配对。"
+        ),
+        if (isWatch) GuideStep(
+            "抬腕移动光标",
+            "进入全屏触控板，轻转手腕控制方向。\n\n轻点选中，双击打开。长按后移动手腕可拖拽，原地长按再松手是右键。"
+        ) else GuideStep(
+            "用手指或体感移动",
+            "滑动触控板移动光标，双指滑动滚动页面。轻点选中，双击打开，长按后滑动可以拖拽。\n\n点顶部「体感」可开关空中鼠标。输入文字时默认暂停体感。"
+        ),
+        GuideStep("选择手感", "选一档作为起点，也可以单独微调。", showSensitivityPanel = true),
+        if (isWatch) GuideStep(
+            "准备就绪",
+            "主页可进入快捷遥控或全屏触控板。需要换电脑时，打开蓝牙设备列表。"
+        ) else GuideStep(
+            "试试键盘和手柄",
+            "横屏键盘可拖动分隔条调节触控板大小。\n\n手柄页点布局名切换预设。全屏时滑动空白处调整视角，长按「返回」就能编辑按键。"
         )
-    } else {
-        listOf(
-            GuideStep(
-                icon = "🔵",
-                title = "第一步：蓝牙直连电脑",
-                body = "点击左上角状态栏即可选择已配对电脑或扫描附近设备。\n电脑无需安装任何接收端驱动，支持经典蓝牙 HID（推荐）与 BLE 广播双模式。",
-                accentHex = "#38BDF8"
-            ),
-            GuideStep(
-                icon = "🎯",
-                title = "第二步：体感 + 触控手势",
-                body = "顶部可随时开关「体感开」或进入「全屏」大触控板：\n• 轻点 = 左键，快速双击 = 双击左键\n• 长按松手 = 右键，长按移动 = 拖拽\n• 双指滑动滚轮；底部横条左侧左键、中间滚轮、右侧右键。",
-                accentHex = "#34D399"
-            ),
-            GuideStep(
-                icon = "📺",
-                title = "第三步：电视遥控与横屏键盘",
-                body = "「遥控」页内置仿真电视遥控器，支持方向盘、音量/翻页翘板与 PPT 快捷区；\n「键盘」页支持横屏全键盘及右侧可展开迷你触控板。",
-                accentHex = "#A78BFA"
-            ),
-            GuideStep(
-                icon = "🎮",
-                title = "第四步：自由自定义全屏手柄",
-                body = "在「手柄」页点击「✎ 改布局」：\n• 拖拽任意按键或摇杆自由摆放位置\n• 双击控件可自定义名称与大小 (60%~180%)\n• 点击「⛶ 全屏手柄」立即进入横屏沉浸模式。",
-                accentHex = "#38BDF8"
-            ),
-            GuideStep(
-                icon = "🎚",
-                title = "个性化灵敏度设置",
-                body = "选择偏好的手感预设，或拖动滑块实时微调（随时可在设置中修改）：",
-                accentHex = "#38BDF8",
-                showSensitivityPanel = true
-            ),
-            GuideStep(
-                icon = "✓",
-                title = "设置完成",
-                body = "点击开始使用，或前往连接蓝牙设备。",
-                accentHex = "#38BDF8"
-            )
-        )
-    }
+    )
 
     private var currentStep = 0
 
     private val stepBadgeText: TextView
-    private val iconBadgeView: TextView
+    private val connectionBadge: TextView
     private val titleText: TextView
     private val bodyText: TextView
 
@@ -146,13 +90,13 @@ class OnboardingOverlayView(
     init {
         isClickable = true
         isFocusable = true
-        setBackgroundColor(Color.argb(232, 4, 8, 15))
+        background = UiTheme.createBackdropDrawable()
         layoutParams = LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         )
 
-        val scroll = ScrollView(context).apply {
+        scroll.apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
             layoutParams = LayoutParams(
@@ -178,7 +122,7 @@ class OnboardingOverlayView(
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = borderedDrawable(Color.parseColor("#111827"), Color.parseColor("#25344B"), dp(if (isWatch) 18f else 22f))
+            background = borderedDrawable(UiTheme.cardFillColor(), UiTheme.hairlineColor(), dp(if (isWatch) 18f else 22f))
             setPadding(
                 dp(if (isWatch) 11f else 18f),
                 dp(if (isWatch) 11f else 16f),
@@ -204,7 +148,7 @@ class OnboardingOverlayView(
         stepBadgeText = TextView(context).apply {
             textSize = if (isWatch) 10.5f else 12f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#38BDF8"))
+            setTextColor(UiTheme.accentPrimary())
             background = pillDrawable(Color.parseColor("#0E2436"), dp(10f))
             setPadding(dp(8f), dp(3f), dp(8f), dp(3f))
             layoutParams = LinearLayout.LayoutParams(
@@ -227,21 +171,18 @@ class OnboardingOverlayView(
         })
         card.addView(headerRow)
 
-        iconBadgeView = TextView(context).apply {
-            textSize = if (isWatch) 22f else 30f
+        connectionBadge = TextView(context).apply {
+            textSize = if (isWatch) 11f else 14f
             gravity = Gravity.CENTER
+            setPadding(dp(10f), dp(10f), dp(10f), dp(10f))
+            background = UiTheme.segmentedTrackDrawable(dp(12f).toFloat())
             layoutParams = LinearLayout.LayoutParams(
-                dp(if (isWatch) 42f else 54f),
-                dp(if (isWatch) 42f else 54f)
-            ).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = dp(if (isWatch) 6f else 10f)
-            }
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12f) }
         }
-        card.addView(iconBadgeView)
 
         titleText = TextView(context).apply {
-            textSize = if (isWatch) 13.5f else 17f
+            textSize = if (isWatch) 15f else 23f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#F8FAFC"))
             gravity = Gravity.CENTER
@@ -253,9 +194,10 @@ class OnboardingOverlayView(
             }
         }
         card.addView(titleText)
+        card.addView(connectionBadge)
 
         bodyText = TextView(context).apply {
-            textSize = if (isWatch) 11f else 13f
+            textSize = if (isWatch) 12f else 15f
             setTextColor(Color.parseColor("#CBD5E1"))
             setLineSpacing(dp(2.5f).toFloat(), 1.15f)
             layoutParams = LinearLayout.LayoutParams(
@@ -271,7 +213,7 @@ class OnboardingOverlayView(
         sensitivityContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            background = borderedDrawable(Color.parseColor("#0B111C"), Color.parseColor("#1E293B"), dp(14f))
+            background = borderedDrawable(UiTheme.bgBaseColor(), UiTheme.hairlineColor(), dp(14f))
             setPadding(dp(if (isWatch) 8f else 12f), dp(if (isWatch) 8f else 10f), dp(if (isWatch) 8f else 12f), dp(if (isWatch) 8f else 10f))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -285,7 +227,7 @@ class OnboardingOverlayView(
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(if (isWatch) 30f else 34f)
+                dp(if (isWatch) 34f else 42f)
             ).apply {
                 bottomMargin = dp(if (isWatch) 6f else 10f)
             }
@@ -309,8 +251,7 @@ class OnboardingOverlayView(
                         workingSettings.copy(
                             sensitivity = cfg.first,
                             antiShakeStrength = cfg.second,
-                            touchSensitivity = cfg.third,
-                            scrollSensitivity = 10
+                            touchSensitivity = cfg.third
                         )
                     )
                 }
@@ -403,7 +344,7 @@ class OnboardingOverlayView(
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(if (isWatch) 34f else 42f)
+                dp(if (isWatch) 38f else 48f)
             ).apply {
                 topMargin = dp(if (isWatch) 8f else 14f)
             }
@@ -415,7 +356,7 @@ class OnboardingOverlayView(
             textSize = if (isWatch) 11.5f else 13f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            background = pillDrawable(Color.parseColor("#1E293B"), dp(13f))
+            background = pillDrawable(UiTheme.buttonFillColor(), dp(13f))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
                 marginEnd = dp(6f)
             }
@@ -430,20 +371,23 @@ class OnboardingOverlayView(
 
         btActionBtn = TextView(context).apply {
             text = "去连蓝牙"
-            setTextColor(Color.parseColor("#38BDF8"))
+            setTextColor(UiTheme.accentPrimary())
             textSize = if (isWatch) 11.5f else 13f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            background = borderedDrawable(Color.parseColor("#0D2131"), Color.parseColor("#38BDF8"), dp(13f))
+            background = borderedDrawable(Color.parseColor("#0D2131"), UiTheme.accentPrimary(), dp(13f))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
                 marginEnd = dp(6f)
             }
             setOnClickListener { onFinish(true) }
         }
-        btnRow.addView(btActionBtn)
+        btActionBtn.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(if (isWatch) 36f else 46f)
+        ).apply { topMargin = dp(10f) }
+        card.addView(btActionBtn)
 
         nextBtn = TextView(context).apply {
-            setTextColor(Color.parseColor("#001E2B"))
+            setTextColor(UiTheme.onAccentText())
             textSize = if (isWatch) 11.5f else 13f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
@@ -483,13 +427,14 @@ class OnboardingOverlayView(
 
         for ((_, btn, cfg) in presetBtns) {
             val active = abs(settings.sensitivity - cfg.first) < 0.08f &&
-                abs(settings.antiShakeStrength - cfg.second) < 0.04f
+                abs(settings.antiShakeStrength - cfg.second) < 0.01f &&
+                abs(settings.touchSensitivity - cfg.third) < 0.01f
             btn.background = pillDrawable(
-                if (active) Color.parseColor("#38BDF8") else Color.parseColor("#1E293B"),
+                if (active) UiTheme.accentPrimary() else UiTheme.buttonFillColor(),
                 dp(10f)
             )
             btn.setTextColor(
-                if (active) Color.parseColor("#001E2B") else Color.parseColor("#CBD5E1")
+                if (active) UiTheme.onAccentText() else Color.parseColor("#CBD5E1")
             )
         }
         suppressSliderEvents = false
@@ -507,22 +452,14 @@ class OnboardingOverlayView(
 
     private fun renderStep() {
         val step = steps[currentStep]
-        val accent = Color.parseColor(step.accentHex)
-
-        stepBadgeText.text = "新手引导 ${currentStep + 1}/${steps.size}"
-        stepBadgeText.setTextColor(accent)
-
-        val hideIcon = isWatch && step.showSensitivityPanel
-        iconBadgeView.visibility = if (hideIcon) View.GONE else View.VISIBLE
-        if (!hideIcon) {
-            iconBadgeView.text = step.icon
-            iconBadgeView.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.argb(38, Color.red(accent), Color.green(accent), Color.blue(accent)))
-                setStroke(dp(1.2f), accent)
-            }
+        val accent = UiTheme.accentPrimary()
+        stepBadgeText.text = "妙控键鼠   ${currentStep + 1} / ${steps.size}"
+        updateConnection(connection)
+        scroll.post { scroll.scrollTo(0, 0) }
+        if (isAttachedToWindow) {
+            titleText.animatePanelIn()
+            bodyText.animatePanelIn()
         }
-
         titleText.text = step.title
         bodyText.text = step.body
 
@@ -545,10 +482,46 @@ class OnboardingOverlayView(
         val isFirst = currentStep == 0
         val isLast = currentStep == steps.lastIndex
         prevBtn.visibility = if (isFirst) View.GONE else View.VISIBLE
-        btActionBtn.visibility = if (isLast && !isWatch) View.VISIBLE else View.GONE
 
-        nextBtn.text = if (isLast) "开始使用" else "下一步 ›"
-        nextBtn.background = pillDrawable(if (isLast) Color.parseColor("#34D399") else accent, dp(13f))
+
+        nextBtn.text = when {
+            isLast -> "开始使用"
+            isFirst -> "了解操作 ›"
+            else -> "下一步 ›"
+        }
+        nextBtn.background = UiTheme.pressablePillDrawable(accent, dp(13f).toFloat())
+    }
+
+    fun goBack(): Boolean {
+        if (currentStep == 0) return false
+        currentStep--
+        renderStep()
+        return true
+    }
+
+    fun updateConnection(state: HidConnectionState) {
+        connection = state
+        val visible = currentStep == 0 || currentStep == steps.lastIndex
+        connectionBadge.visibility = if (visible) View.VISIBLE else View.GONE
+        btActionBtn.visibility = if (visible && state !is HidConnectionState.Connected) View.VISIBLE else View.GONE
+        connectionBadge.setTextColor(if (state is HidConnectionState.Connected) Color.rgb(91, 220, 163) else UiTheme.accentText())
+        connectionBadge.text = when (state) {
+            is HidConnectionState.Connected -> "已连接  ·  ${state.hostName}"
+            is HidConnectionState.Connecting -> if (state.pairing) "请确认配对" else "正在连接 ${state.hostName}"
+            HidConnectionState.PermissionRequired -> "连接需要附近设备权限"
+            HidConnectionState.BluetoothOff -> "系统蓝牙已关闭"
+            HidConnectionState.Unsupported -> "蓝牙键鼠服务启动失败"
+            HidConnectionState.Initializing -> "正在准备蓝牙键鼠…"
+            HidConnectionState.Stopped -> "蓝牙服务已停止"
+            HidConnectionState.WaitingForHost -> "蓝牙已就绪，等待选择电脑"
+        }
+        btActionBtn.text = when (state) {
+            HidConnectionState.PermissionRequired -> "授权并选择电脑"
+            HidConnectionState.BluetoothOff -> "打开蓝牙"
+            HidConnectionState.Unsupported -> "重试连接"
+            is HidConnectionState.Connecting -> "查看连接进度"
+            else -> "选择蓝牙设备"
+        }
     }
 
     private fun buildSliderHeader(title: String, topGapDp: Int = 0): Pair<LinearLayout, TextView> {
@@ -570,7 +543,7 @@ class OnboardingOverlayView(
         })
         val valText = TextView(context).apply {
             text = ""
-            setTextColor(Color.parseColor("#38BDF8"))
+            setTextColor(UiTheme.accentPrimary())
             textSize = if (isWatch) 11f else 12.5f
             typeface = Typeface.DEFAULT_BOLD
         }

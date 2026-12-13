@@ -70,6 +70,7 @@ data class TouchpadSettings(
     val antiShakeStrength: Float = 0.5f,
     val touchSensitivity: Float = 10.0f,
     val scrollSensitivity: Int = 10,
+    val reverseScroll: Boolean = false,
     val invertX: Boolean = false,
     val invertY: Boolean = false,
     val biasX: Float = 0f,
@@ -118,6 +119,7 @@ class SettingsRepository(context: Context) {
                 .coerceIn(TouchpadSettings.MIN_ANTI_SHAKE, TouchpadSettings.MAX_ANTI_SHAKE),
             touchSensitivity = prefs.getFloat(KEY_TOUCH_SENS, 10.0f)
                 .coerceIn(TouchpadSettings.MIN_TOUCH_SENS, TouchpadSettings.MAX_TOUCH_SENS),
+            reverseScroll = prefs.getBoolean(KEY_REVERSE_SCROLL, false),
             scrollSensitivity = prefs.getInt(KEY_SCROLL_SENS, 10)
                 .coerceIn(TouchpadSettings.MIN_SCROLL_SENS, TouchpadSettings.MAX_SCROLL_SENS),
             invertX = prefs.getBoolean(KEY_INVERT_X, false),
@@ -139,6 +141,7 @@ class SettingsRepository(context: Context) {
             .putFloat(KEY_SENSITIVITY, settings.sensitivity)
             .putFloat(KEY_ANTI_SHAKE, settings.antiShakeStrength)
             .putFloat(KEY_TOUCH_SENS, settings.touchSensitivity)
+            .putBoolean(KEY_REVERSE_SCROLL, settings.reverseScroll)
             .putInt(KEY_SCROLL_SENS, settings.scrollSensitivity)
             .putBoolean(KEY_INVERT_X, settings.invertX)
             .putBoolean(KEY_INVERT_Y, settings.invertY)
@@ -275,6 +278,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_SENSITIVITY = "sensitivity"
         private const val KEY_ANTI_SHAKE = "anti_shake_strength"
         private const val KEY_TOUCH_SENS = "touch_sensitivity"
+        private const val KEY_REVERSE_SCROLL = "reverse_scroll"
         private const val KEY_SCROLL_SENS = "scroll_sensitivity"
         private const val KEY_INVERT_X = "invert_x"
         private const val KEY_INVERT_Y = "invert_y"

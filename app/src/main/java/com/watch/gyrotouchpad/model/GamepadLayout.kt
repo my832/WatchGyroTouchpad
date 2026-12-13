@@ -6,7 +6,8 @@ enum class GamepadControlKind {
     JOYSTICK,
     KEY_BUTTON,
     MOUSE_LEFT,
-    MOUSE_RIGHT
+    MOUSE_RIGHT,
+    MOUSE_MIDDLE
 }
 
 enum class GamepadControlShape {
@@ -41,6 +42,11 @@ data class GamepadControlItem(
             2 -> mobaControls()
             3 -> racingOrCustomControls()
             NATIVE_PROFILE -> nativeControls()
+            GamepadGamePresets.CS2 -> GamepadGamePresets.cs2()
+            GamepadGamePresets.DELTA_FORCE -> GamepadGamePresets.deltaForce()
+            GamepadGamePresets.GENSHIN -> GamepadGamePresets.genshin()
+            GamepadGamePresets.MINECRAFT -> GamepadGamePresets.minecraft()
+            in GamepadGamePresets.VALORANT..GamepadGamePresets.STARDEW -> GamepadGamePresets.extra(profileIndex)
             else -> standardControls().map { item ->
                 when (item.id) {
                     "joystick" -> item.copy(xRatio = 0.24f, yRatio = 0.67f, baseWidthDp = 136f, baseHeightDp = 136f)
@@ -426,6 +432,7 @@ object GamepadKeyPresets {
         // 鼠标与常用游戏控制键
         add(GamepadKeyOption("鼠标左键（开火/按住）", "左键", GamepadControlKind.MOUSE_LEFT, 0, GamepadKeyCategory.COMMON))
         add(GamepadKeyOption("鼠标右键（瞄准/菜单）", "右键", GamepadControlKind.MOUSE_RIGHT, 0, GamepadKeyCategory.COMMON))
+        add(GamepadKeyOption("鼠标中键（标记）", "中键", GamepadControlKind.MOUSE_MIDDLE, 0, GamepadKeyCategory.COMMON))
         add(GamepadKeyOption("Space 空格（跳跃）", "Space", GamepadControlKind.KEY_BUTTON, 0x20, GamepadKeyCategory.COMMON))
         add(GamepadKeyOption("Shift（冲刺/静步）", "Shift", GamepadControlKind.KEY_BUTTON, 0x10, GamepadKeyCategory.COMMON))
         add(GamepadKeyOption("Ctrl（蹲伏/技能）", "Ctrl", GamepadControlKind.KEY_BUTTON, 0x11, GamepadKeyCategory.COMMON))
@@ -509,6 +516,7 @@ object GamepadKeyPresets {
         GamepadControlKind.JOYSTICK -> "左摇杆 (WASD/方向键)"
         GamepadControlKind.MOUSE_LEFT -> "鼠标左键"
         GamepadControlKind.MOUSE_RIGHT -> "鼠标右键"
+        GamepadControlKind.MOUSE_MIDDLE -> "鼠标中键"
         GamepadControlKind.KEY_BUTTON -> {
             val opt = allOptions.firstOrNull { it.kind == GamepadControlKind.KEY_BUTTON && it.vkCode == item.vkCode }
             val keyName = opt?.shortLabel ?: if (item.vkCode != 0) "VK(0x${item.vkCode.toString(16).uppercase()})" else "未绑定"
@@ -527,12 +535,26 @@ object GamepadKeyPresets {
 class GamepadLayoutRepository(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    val profileNames: List<String> = listOf("通用手柄", "FPS 射击", "MOBA / 动作", "赛车 / 自定义")
+    private val profiles = linkedMapOf(
+        0 to "通用手柄", 1 to "FPS 射击", 2 to "MOBA / 动作", 3 to "赛车 / 自定义",
+        GamepadGamePresets.CS2 to "CS2",
+        GamepadGamePresets.DELTA_FORCE to "三角洲行动",
+        GamepadGamePresets.GENSHIN to "原神",
+        GamepadGamePresets.MINECRAFT to "我的世界 · Java 版",
+        GamepadGamePresets.VALORANT to "无畏契约",
+        GamepadGamePresets.APEX to "Apex 英雄",
+        GamepadGamePresets.WAVES to "鸣潮",
+        GamepadGamePresets.ZZZ to "绝区零",
+        GamepadGamePresets.TERRARIA to "泰拉瑞亚",
+        GamepadGamePresets.STARDEW to "星露谷物语"
+    )
 
-    fun activeProfileIndex(): Int = prefs.getInt(KEY_ACTIVE_PROFILE, 0).coerceIn(0, profileNames.lastIndex)
+    fun profileName(id: Int): String = profiles.getValue(id)
+    fun activeProfileIndex(): Int = prefs.getInt(KEY_ACTIVE_PROFILE, 0).takeIf { it in profiles } ?: 0
 
     fun setActiveProfileIndex(index: Int) {
-        prefs.edit().putInt(KEY_ACTIVE_PROFILE, index.coerceIn(0, profileNames.lastIndex)).apply()
+        require(index in profiles)
+        prefs.edit().putInt(KEY_ACTIVE_PROFILE, index).apply()
     }
 
     fun useArrowKeys(): Boolean = prefs.getBoolean("stick_arrow_keys", false)
@@ -542,23 +564,22 @@ class GamepadLayoutRepository(context: Context) {
     }
 
     fun load(profileIndex: Int = activeProfileIndex()): List<GamepadControlItem> {
-        val idx = profileIndex.coerceIn(0, GamepadControlItem.NATIVE_PROFILE)
-        val key = if (idx == 0) KEY_CONTROLS else "${KEY_CONTROLS}_p$idx"
-        val raw = prefs.getString(key, null)
-        return GamepadLayoutSerializer.deserialize(raw) ?: GamepadControlItem.profileDefaults(idx)
+        val raw = prefs.getString(controlsKey(profileIndex), null)
+        return GamepadLayoutSerializer.deserialize(raw) ?: GamepadControlItem.profileDefaults(profileIndex)
     }
 
     fun save(items: List<GamepadControlItem>, profileIndex: Int = activeProfileIndex()) {
-        val idx = profileIndex.coerceIn(0, GamepadControlItem.NATIVE_PROFILE)
-        val key = if (idx == 0) KEY_CONTROLS else "${KEY_CONTROLS}_p$idx"
-        prefs.edit().putString(key, GamepadLayoutSerializer.serialize(items)).apply()
+        prefs.edit().putString(controlsKey(profileIndex), GamepadLayoutSerializer.serialize(items)).apply()
     }
 
     fun reset(profileIndex: Int = activeProfileIndex()): List<GamepadControlItem> {
-        val idx = profileIndex.coerceIn(0, GamepadControlItem.NATIVE_PROFILE)
-        val key = if (idx == 0) KEY_CONTROLS else "${KEY_CONTROLS}_p$idx"
-        prefs.edit().remove(key).apply()
-        return GamepadControlItem.profileDefaults(idx)
+        prefs.edit().remove(controlsKey(profileIndex)).apply()
+        return GamepadControlItem.profileDefaults(profileIndex)
+    }
+
+    private fun controlsKey(profileId: Int): String {
+        require(profileId in profiles || profileId == GamepadControlItem.NATIVE_PROFILE)
+        return if (profileId == 0) KEY_CONTROLS else "${KEY_CONTROLS}_p$profileId"
     }
 
     companion object {

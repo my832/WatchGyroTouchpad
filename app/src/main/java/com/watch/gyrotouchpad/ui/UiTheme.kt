@@ -52,24 +52,24 @@ object UiTheme {
     fun cardFillColor(): Int = when (currentStyle) {
         UiStyle.LIQUID_GLASS -> Color.rgb(25, 28, 34)
         UiStyle.NEON_CYBER -> Color.parseColor("#110A22")
-        else -> Color.parseColor("#131720")
+        else -> Color.parseColor("#151A23")
     }
 
     fun buttonFillColor(): Int = when (currentStyle) {
         UiStyle.LIQUID_GLASS -> Color.rgb(34, 38, 46)
         UiStyle.NEON_CYBER -> Color.parseColor("#1B1033")
-        else -> Color.parseColor("#1E2433")
+        else -> Color.parseColor("#222A38")
     }
 
     fun hairlineColor(): Int = when (currentStyle) {
         UiStyle.LIQUID_GLASS -> Color.argb(28, 255, 255, 255)
         UiStyle.NEON_CYBER -> Color.argb(110, 0, 240, 255)
-        else -> Color.parseColor("#2C384E")
+        else -> Color.argb(34, 179, 201, 233)
     }
 
     fun createBackdropDrawable(): Drawable {
         return when (currentStyle) {
-            UiStyle.CLASSIC_DARK -> ColorDrawable(Color.BLACK)
+            UiStyle.CLASSIC_DARK -> GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xff101723.toInt(), 0xff080b11.toInt(), 0xff06080c.toInt()))
             else -> NeutralAmbientBackdropDrawable(currentStyle)
         }
     }
@@ -79,7 +79,7 @@ object UiTheme {
      */
     fun segmentedTrackDrawable(radiusPx: Float): Drawable {
         if (currentStyle == UiStyle.CLASSIC_DARK) {
-            return pillDrawable(Color.parseColor("#131720"), radiusPx)
+            return pillDrawable(Color.parseColor("#151A23"), radiusPx)
         }
         return NeutralGlassDrawable(
             baseColor = Color.parseColor("#131417"),
@@ -131,9 +131,7 @@ object UiTheme {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = radiusPx
                 setColor(color)
-                if (strokeColor != null) {
-                    setStroke(strokeWidthPx.toInt().coerceAtLeast(1), strokeColor)
-                }
+
             }
         }
         return NeutralGlassDrawable(
@@ -153,6 +151,12 @@ object UiTheme {
         strokeColor: Int? = null,
         strokeWidthPx: Float = 1.35f
     ): Drawable {
+        if (Color.alpha(color) == 0 && strokeColor == null) {
+            return android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x29ffffff), null,
+                GradientDrawable().apply { cornerRadius = radiusPx; setColor(Color.WHITE) }
+            )
+        }
         val normal = pillDrawable(color, radiusPx, strokeColor, strokeWidthPx)
         val r = Color.red(color)
         val g = Color.green(color)
@@ -167,7 +171,7 @@ object UiTheme {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = radiusPx
                 setColor(if (isAccent) Color.parseColor("#7DD3FC") else Color.parseColor("#334155"))
-                setStroke(strokeWidthPx.toInt().coerceAtLeast(1), Color.parseColor("#60A5FA"))
+
             }
         } else {
             val pressedFill = when {
@@ -193,6 +197,7 @@ object UiTheme {
         }
 
         return StateListDrawable().apply {
+            setExitFadeDuration(105)
             addState(intArrayOf(android.R.attr.state_pressed), pressedDrawable)
             addState(intArrayOf(), normal)
         }
@@ -260,7 +265,7 @@ object UiTheme {
         }
         canvas.drawRoundRect(rect, effectiveRadius, effectiveRadius, fillPaint)
 
-        if (!drawRim) return
+        if (!drawRim || style != UiStyle.NEON_CYBER) return
 
         // 刀锋级微光细边（液态玻璃克制细边 / 炫彩霓虹高对比青紫棱边）
         val rimColors = when {
@@ -470,7 +475,7 @@ object UiTheme {
             val h = bounds.height().toFloat()
             if (w <= 1f || h <= 1f) return
 
-            val inset = rimPaint.strokeWidth * 0.5f
+            val inset = if (isOval) rimPaint.strokeWidth * 0.5f else 0f
             rectF.set(
                 bounds.left + inset,
                 bounds.top + inset,
@@ -494,12 +499,12 @@ object UiTheme {
                 val surfaceLift = if (forceNeutral) 0 else 5
                 bodyPaint.shader = LinearGradient(rectF.left, rectF.top, rectF.right, rectF.bottom,
                     intArrayOf(
-                        Color.argb(alpha * 78 / 100, (r + 15 + surfaceLift).coerceAtMost(255), (g + 21).coerceAtMost(255), (b + 30).coerceAtMost(255)),
-                        Color.argb(alpha * 71 / 100, r, g, b),
-                        Color.argb(alpha * 83 / 100, (r - 4).coerceAtLeast(0), (g - 4).coerceAtLeast(0), (b - 5).coerceAtLeast(0))
+                        Color.argb(alpha * 66 / 100, (r + 15 + surfaceLift).coerceAtMost(255), (g + 21).coerceAtMost(255), (b + 30).coerceAtMost(255)),
+                        Color.argb(alpha * 57 / 100, r, g, b),
+                        Color.argb(alpha * 74 / 100, (r - 4).coerceAtLeast(0), (g - 4).coerceAtLeast(0), (b - 5).coerceAtLeast(0))
                     ), floatArrayOf(0f, 0.38f, 1f), Shader.TileMode.CLAMP
                 )
-                val rim = strokeColorOverride ?: Color.argb(minOf(alpha, 122), 191, 214, 240)
+                val rim = strokeColorOverride ?: Color.argb(minOf(alpha, 72), 191, 214, 240)
                 val rimShade = Color.argb(Color.alpha(rim) * 35 / 100, Color.red(rim), Color.green(rim), Color.blue(rim))
                 rimPaint.shader = LinearGradient(rectF.left, rectF.top, rectF.right, rectF.bottom,
                     intArrayOf(rim, rimShade, rim), floatArrayOf(0f, 0.56f, 1f), Shader.TileMode.CLAMP
@@ -621,7 +626,7 @@ object UiTheme {
                 val rawR = if (style == UiStyle.NEON_CYBER) radiusPx.coerceAtMost(6f) else radiusPx
                 val r = rawR.coerceAtMost(minOf(rectF.width(), rectF.height()) * 0.5f)
                 canvas.drawRoundRect(rectF, r, r, bodyPaint)
-                canvas.drawRoundRect(rectF, r, r, rimPaint)
+
             }
         }
 

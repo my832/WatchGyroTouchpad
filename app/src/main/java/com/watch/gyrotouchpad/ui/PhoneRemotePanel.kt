@@ -59,6 +59,7 @@ class PhoneRemotePanel(
     private val onDoubleTapCue: () -> Unit = {},
     private val onRightClick: () -> Unit,
     private val onMiddleClick: () -> Unit,
+    private val onMiddleHoldChanged: (Boolean) -> Unit,
     private val onLeftHoldChanged: (Boolean) -> Unit,
     private val onLongPressCue: () -> Unit = {},
     private val onRightHoldChanged: (Boolean) -> Unit,
@@ -98,6 +99,7 @@ class PhoneRemotePanel(
 
     private val volBindHintText: TextView
 
+    private val tabOrder = listOf(0, 3, 4, 1, 2, 5)
     private val tabButtons = mutableListOf<TextView>()
     private val tabPages = mutableListOf<View>()
     private var activeTab = 0
@@ -143,16 +145,9 @@ class PhoneRemotePanel(
 
     // 自由自定义手柄 & 全屏手柄状态
     private lateinit var customGamepadView: CustomizableGamepadView
-    private lateinit var gamepadPrimaryRow: LinearLayout
-    private lateinit var gamepadOptionsRow: LinearLayout
-    private lateinit var gamepadRoot: LinearLayout
     private lateinit var gamepadToolbar: LinearLayout
-    private lateinit var gamepadFullscreenOptionsBtn: TextView
-    private lateinit var gamepadConnectionBtn: TextView
-    private lateinit var gamepadGyroBtn: TextView
+    private lateinit var gamepadReturnBtn: TextView
     private lateinit var gamepadFullscreenBtn: TextView
-    private lateinit var gamepadDeviceBtn: TextView
-    private lateinit var joystickModeBtn: TextView
     private lateinit var gamepadProfileBtn: TextView
     private lateinit var gamepadEditBtn: TextView
 
@@ -191,7 +186,7 @@ class PhoneRemotePanel(
 
     init {
         orientation = VERTICAL
-        background = UiTheme.createBackdropDrawable()
+        if (UiTheme.currentStyle != com.watch.gyrotouchpad.model.UiStyle.LIQUID_GLASS) background = UiTheme.createBackdropDrawable()
         setPadding(dp(10), portraitTopPaddingPx(), dp(10), dp(8))
         layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -340,7 +335,12 @@ class PhoneRemotePanel(
             contentDescription = "设置"
             isClickable = true
             isFocusable = true
-            background = UiTheme.pressablePillDrawable(UiTheme.buttonFillColor(), dp(13).toFloat())
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x35ffffff),
+                android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dp(13).toFloat()
+                    setColor((UiTheme.accentText() and 0xffffff) or 0x24000000)
+                }, null)
             layoutParams = LayoutParams(dp(48), ViewGroup.LayoutParams.MATCH_PARENT)
             setOnClickListener { onOpenSettings() }
         })
@@ -484,20 +484,20 @@ class PhoneRemotePanel(
         })
         addView(landscapeTopBar)
 
-        // ========== 2. 顶部紧凑 5 页签切换栏（内凹暗槽 + 浮起玻璃胶囊） ==========
+        // ========== 2. 顶部页签切换栏（内凹暗槽 + 浮起玻璃胶囊） ==========
         tabBar = LinearLayout(context).apply {
             orientation = HORIZONTAL
             background = UiTheme.segmentedTrackDrawable(dp(18).toFloat())
             setPadding(dp(3), dp(3), dp(3), dp(3))
             layoutParams = LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(36)
+                dp(44)
             ).apply {
                 topMargin = dp(7)
                 bottomMargin = dp(7)
             }
         }
-        val tabLabels = listOf("触控", "遥控", "翻页笔", "键盘", "手柄", "自定义")
+        val tabLabels = listOf("触控板", "键盘", "手柄", "遥控", "翻页笔", "自定义")
         tabLabels.forEachIndexed { idx, label ->
             val btn = TextView(context).apply {
                 text = label
@@ -506,7 +506,9 @@ class PhoneRemotePanel(
                 gravity = Gravity.CENTER
                 maxLines = 1
                 layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-                setOnClickListener { selectTab(idx) }
+                setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, TypedValue.COMPLEX_UNIT_SP)
+                (layoutParams as LayoutParams).weight = if (label.length == 3) 1.2f else 1f
+                setOnClickListener { selectTab(tabOrder[idx]) }
             }
             tabButtons.add(btn)
             tabBar.addView(btn)
@@ -560,10 +562,8 @@ class PhoneRemotePanel(
     fun updateStatus(dotColor: Int, title: String, subtitle: String, deviceTypeShortLabel: String) {
         val compactTitle = title
             .removePrefix("蓝牙已连: ")
-            .removePrefix("BLE 已连电脑: ")
             .removePrefix("正在连接: ")
             .replace("未连接电脑 · 点击选择设备", "连接蓝牙")
-            .replace("BLE 广播中（请在电脑蓝牙配对）", "BLE 广播中")
         val shortType = when {
             deviceTypeShortLabel.contains("手柄") -> "手柄"
             deviceTypeShortLabel.contains("触") -> "触屏"
@@ -574,9 +574,6 @@ class PhoneRemotePanel(
         deviceTypeBtn.text = shortType
         landscapeStatusDot.background = circleDrawable(dotColor)
         landscapeStatusText.text = compactTitle
-        gamepadConnectionBtn.text = compactTitle
-        gamepadConnectionBtn.setTextColor(dotColor)
-        gamepadDeviceBtn.text = if (shortType == "手柄") "蓝牙手柄 ▾" else "$shortType ▾"
         customGamepadView.setNativeMode(shortType == "手柄")
         gamepadSupportsMouse = shortType != "触屏"
         customGamepadView.setFullscreenMovementEnabled(isGamepadFullscreen && gamepadSupportsMouse)
@@ -694,6 +691,7 @@ class PhoneRemotePanel(
 
     fun setGamepadFullscreenMode(fullscreen: Boolean) {
         if (isGamepadFullscreen != fullscreen) customGamepadView.releaseAllControls()
+        if (!fullscreen && customGamepadView.isEditMode) customGamepadView.isEditMode = false
         isGamepadFullscreen = fullscreen
         customGamepadView.setFullscreenMovementEnabled(fullscreen && gamepadSupportsMouse)
         isLandscapeMode = fullscreen
@@ -707,7 +705,8 @@ class PhoneRemotePanel(
             tabBar.visibility = View.VISIBLE
         }
         landscapeTopBar.visibility = View.GONE
-        layoutGamepadToolbar()
+        gamepadToolbar.visibility = if (fullscreen) View.GONE else View.VISIBLE
+        gamepadReturnBtn.visibility = if (fullscreen) View.VISIBLE else View.GONE
         updateGamepadToolbar()
         updateLandscapeAirClickVisibility()
     }
@@ -715,6 +714,10 @@ class PhoneRemotePanel(
     fun releaseHeldControls() {
         heldUiKeys.toList().forEach { onSendKeyState(it, false) }
         heldUiKeys.clear()
+        if (stickyModMask != 0) {
+            stickyModMask = 0
+            updateModButtonsUi()
+        }
         stopTvRockerRepeat()
         if (this::customGamepadView.isInitialized) {
             customGamepadView.releaseAllControls()
@@ -758,23 +761,19 @@ class PhoneRemotePanel(
                 landscapeGyroToggleBtn.background = pillDrawable(COLOR_SURFACE_VARIANT, dp(9))
             }
         }
-        if (this::gamepadGyroBtn.isInitialized) updateGamepadGyroButton()
         updateLandscapeAirClickVisibility()
     }
 
     private fun selectTab(index: Int) {
+        if (index != activeTab) releaseHeldControls()
         if (isGamepadFullscreen && index != 4) {
             onToggleGamepadFullscreen(false)
         }
         if (isLandscapeMode && !isGamepadFullscreen && index != 3) {
             onToggleLandscape(false)
         }
-        if (activeTab == 1 && index != 1) {
-            stopTvRockerRepeat()
-        }
         if (activeTab == 4 && index != 4 && this::customGamepadView.isInitialized) {
             customGamepadView.isEditMode = false
-            customGamepadView.releaseAllControls()
         }
         val previousTab = activeTab
         gyroEnabledByTab[previousTab] = if (previousTab == 2) presenterGyroEnabled else isGyroEnabled
@@ -787,7 +786,9 @@ class PhoneRemotePanel(
         landscapeInputBtn.visibility = if (showKbdActions) View.VISIBLE else View.GONE
         updateLandscapeAirClickVisibility()
         tabButtons.forEachIndexed { i, btn ->
-            if (i == index) {
+            btn.isSelected = tabOrder[i] == index
+            if (btn.isSelected) {
+                if (previousTab != index) btn.animatePanelIn()
                 btn.background = UiTheme.segmentedActiveDrawable(dp(15).toFloat())
                 btn.setTextColor(if (UiTheme.isGlassActive) UiTheme.accentText() else Color.parseColor("#001E2B"))
             } else {
@@ -798,7 +799,7 @@ class PhoneRemotePanel(
         tabPages.forEachIndexed { i, page ->
             page.showWithTransition(
                 show = i == index, animateEntrance = index != previousTab,
-                horizontalDp = if (index > previousTab) 7f else -7f
+                horizontalDp = if (tabOrder.indexOf(index) > tabOrder.indexOf(previousTab)) 16f else -16f
             )
         }
         onToggleGyro(shouldTrackGyroNow)
@@ -1201,7 +1202,7 @@ class PhoneRemotePanel(
             listOf("1" to '1'.code, "2" to '2'.code, "3" to '3'.code),
             listOf("4" to '4'.code, "5" to '5'.code, "6" to '6'.code),
             listOf("7" to '7'.code, "8" to '8'.code, "9" to '9'.code),
-            listOf("⌫ 退格" to 0x08, "0" to '0'.code, "↵ 确认" to 0x0D)
+            listOf("⌫" to 0x08, "0" to '0'.code, "↵ 确认" to 0x0D)
         )
         numRows.forEachIndexed { rIdx, keys ->
             val r = row(dp(38), topMargin = if (rIdx == 0) 0 else dp(6))
@@ -1534,6 +1535,19 @@ class PhoneRemotePanel(
         return host
     }
 
+    private fun keycap(fill: Int, radius: Int): Drawable {
+        val outline = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = dp(radius).toFloat()
+            setStroke(resources.displayMetrics.density.roundToInt().coerceAtLeast(1),
+                android.content.res.ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()),
+                    intArrayOf(UiTheme.accentText(), 0x658da6c5)))
+        }
+        return android.graphics.drawable.LayerDrawable(arrayOf(
+            UiTheme.pressablePillDrawable(fill, dp(radius).toFloat()), outline
+        )).apply { setPaddingMode(android.graphics.drawable.LayerDrawable.PADDING_MODE_STACK) }
+    }
+
     private fun buildPortraitKeyboardView(): View {
         val root = LinearLayout(context).apply {
             orientation = VERTICAL
@@ -1560,43 +1574,6 @@ class PhoneRemotePanel(
         }
 
         // 1. 远程文本输入（仅蓝牙英文/数字/符号）
-        val inputCard = sectionCard("远程输入文字（英文 / 数字 / 符号）")
-        val edit = EditText(context).apply {
-            hint = "输入英文或数字后点发送..."
-            setTextColor(COLOR_TEXT_PRIMARY)
-            setHintTextColor(COLOR_TEXT_SECONDARY)
-            textSize = 13.5f
-            background = pillDrawable(COLOR_SURFACE_VARIANT, dp(10))
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            layoutParams = LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        edit.setOnFocusChangeListener { _, focused ->
-            textEntryActive = focused
-            onToggleGyro(shouldTrackGyroNow)
-        }
-        inputCard.addView(edit)
-
-        val sendRow = row(dp(38), topMargin = dp(8))
-        sendRow.addView(actionButton("发送到电脑", UiTheme.accentPrimary(), UiTheme.onAccentText(), 1.4f, dp(6)) {
-            val txt = edit.text.toString()
-            if (txt.isNotEmpty() && onSendText(txt)) {
-                edit.setText("")
-                (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
-                    ?.hideSoftInputFromWindow(edit.windowToken, 0)
-                edit.clearFocus()
-            }
-        })
-        sendRow.addView(actionButton("回车", COLOR_SURFACE_VARIANT, COLOR_TEXT_PRIMARY, 0.8f, dp(6)) {
-            fireKeyboardKey(0x0D)
-        })
-        sendRow.addView(actionButton("退格", COLOR_SURFACE_VARIANT, COLOR_AMBER, 0.8f, 0) {
-            fireKeyboardKey(0x08)
-        }.also { attachBackspaceBehavior(it) })
-        inputCard.addView(sendRow)
-        topContainer.addView(inputCard)
         portraitKeyboardTouchpad = TouchpadView(
             context = context,
             enableTouchMove = true,
@@ -1633,30 +1610,17 @@ class PhoneRemotePanel(
             }
         }
         val kbdHeader = row(dp(40))
-        kbdHeader.addView(TextView(context).apply {
-            text = "触摸键盘（支持组合键）"
-            setTextColor(COLOR_TEXT_SECONDARY)
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        kbdHeader.addView(actionButton("发送文本", UiTheme.buttonFillColor(), UiTheme.accentText(), 1f, dp(6), 14f) {
+            showQuickTextDialog()
         })
-        kbdHeader.addView(TextView(context).apply {
-            text = "⤢ 横屏全键盘"
-            setTextColor(UiTheme.onAccentText())
-            textSize = 13.5f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            minWidth = dp(136)
-            background = UiTheme.pressablePillDrawable(UiTheme.accentPrimary(), dp(19).toFloat())
-            setPadding(dp(18), dp(6), dp(18), dp(6))
-            layoutParams = LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38))
-            setOnClickListener { onToggleLandscape(true) }
+        kbdHeader.addView(actionButton("横屏全键盘  ›", UiTheme.accentPrimary(), UiTheme.onAccentText(), 1f, 0, 14f) {
+            onToggleLandscape(true)
         })
         kbdCard.addView(kbdHeader)
         kbdCard.addView(View(context).apply { layoutParams = LayoutParams(1, dp(8)) })
 
         // 粘滞修饰键行
-        val modRow = row(dp(36))
+        val modRow = row(dp(40))
         val mods = listOf(
             HidKeyMapper.MOD_CTRL to "Ctrl",
             HidKeyMapper.MOD_ALT to "Alt",
@@ -1693,7 +1657,7 @@ class PhoneRemotePanel(
         }
         val fnRow = LinearLayout(context).apply { orientation = HORIZONTAL }
         val fnKeys = mutableListOf<Pair<String, Int>>(
-            "Esc" to 0x1B, "Tab" to 0x09, "Del" to 0x2E, "Home" to 0x24, "End" to 0x23, "PrtSc" to 0x2C
+            "Esc" to 0x1B, "Tab" to 0x09, "Del" to 0x2E, "←" to 0x25, "↑" to 0x26, "↓" to 0x28, "→" to 0x27, "Home" to 0x24, "End" to 0x23, "PrtSc" to 0x2C
         )
         for (i in 1..12) {
             fnKeys.add("F$i" to (0x6F + i))
@@ -1705,12 +1669,13 @@ class PhoneRemotePanel(
                 textSize = 11f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                background = pillDrawable(COLOR_SURFACE_VARIANT, dp(8))
+                background = keycap(COLOR_SURFACE_VARIANT, 8)
                 setPadding(dp(10), 0, dp(10), 0)
                 layoutParams = LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 ).apply { marginEnd = dp(4) }
+                minimumWidth = dp(40)
                 setOnClickListener { fireKeyboardKey(vk) }
             })
         }
@@ -1722,7 +1687,7 @@ class PhoneRemotePanel(
             setPadding(0, dp(8), 0, 0)
             layoutParams = LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(276)
+                dp((resources.configuration.screenHeightDp * 0.335f).toInt().coerceIn(215, 308))
             )
         }
         kbdCard.addView(mobileBoard)
@@ -1784,11 +1749,14 @@ class PhoneRemotePanel(
                 val bg = when (vk) {
                     0x0D -> UiTheme.accentPrimary()
                     0x08 -> if (UiTheme.isGlassActive) COLOR_SURFACE else Color.parseColor("#2A1F14")
+                    in 0x70..0x7B, in 0x25..0x28 -> UiTheme.cardFillColor()
                     0x1B, 0x2E, 0x09, 0x14 -> if (UiTheme.isGlassActive) COLOR_SURFACE else Color.parseColor("#182132")
                     else -> COLOR_SURFACE_VARIANT
                 }
                 val fg = when (vk) {
                     0x0D -> UiTheme.onAccentText()
+                    in 0x25..0x28 -> UiTheme.accentText()
+                    in 0x70..0x7B -> COLOR_TEXT_SECONDARY
                     0x08 -> if (UiTheme.isGlassActive) COLOR_TEXT_PRIMARY else COLOR_AMBER
                     0x1B -> if (UiTheme.isGlassActive) COLOR_TEXT_SECONDARY else COLOR_AMBER
                     else -> COLOR_TEXT_PRIMARY
@@ -1797,6 +1765,7 @@ class PhoneRemotePanel(
                 val fontSp = when {
                     isTwoLine -> 11
                     vk in 0x70..0x7B -> 12
+                    vk in 65..90 -> 18
                     lbl.length > 2 -> 12
                     else -> 14
                 }
@@ -1806,10 +1775,15 @@ class PhoneRemotePanel(
                         bgColor = bg,
                         textColor = fg,
                         weight = w,
-                        endMarginPx = if (idx < items.lastIndex) keyGapPx else lastEndMarginPx,
+                        endMarginPx = when {
+                            idx == items.lastIndex -> lastEndMarginPx
+                            vk in listOf(0x1B, 0x73, 0x77, 0x7B) -> keyGapPx + dp(4)
+                            else -> keyGapPx
+                        },
                         fontSizeSp = fontSp.toFloat(),
                         radiusDp = 7
                     ) { fireKeyboardKey(vk) }.apply {
+                        background = keycap(bg, 7)
                         fitKeyLabel(if (isTwoLine) 2 else 1, fontSp)
                         if (isTwoLine) {
                             setLineSpacing(0f, 0.92f)
@@ -1825,7 +1799,7 @@ class PhoneRemotePanel(
         }
 
         // Row 1: Esc, F1..F12, Del
-        val r1 = landRow(0.95f, 0)
+        val r1 = landRow(0.76f, 0)
         val r1Keys = mutableListOf(Triple("Esc", 0x1B, 1.2f))
         for (i in 1..12) r1Keys.add(Triple("F$i", 0x6F + i, 1.05f))
         r1Keys.add(Triple("Del", 0x2E, 1.2f))
@@ -1848,32 +1822,32 @@ class PhoneRemotePanel(
             Triple(")\n0", '0'.code, 1f),
             Triple("_\n-", 0xBD, 1f),
             Triple("+\n=", 0xBB, 1f),
-            Triple("⌫ 退格", 0x08, 2.0f)
+            Triple("⌫", 0x08, 2.0f)
         )
         addKeys(r2, r2Keys)
         board.addView(r2)
 
         // Row 3: Tab, Q..P, {/[, }/], |/\
-        val r3 = landRow(1f)
-        val r3Keys = mutableListOf(Triple("Tab", 0x09, 1.5f))
+        val r3 = landRow(1.1f)
+        val r3Keys = mutableListOf(Triple("Tab", 0x09, 1.65f))
         for (ch in listOf("Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P")) {
             r3Keys.add(Triple(ch, ch[0].code, 1f))
         }
         r3Keys.add(Triple("{\n[", 0xDB, 1f))
         r3Keys.add(Triple("}\n]", 0xDD, 1f))
-        r3Keys.add(Triple("|\n\\", 0xDC, 1.5f))
+        r3Keys.add(Triple("|\n\\", 0xDC, 1.35f))
         addKeys(r3, r3Keys)
         board.addView(r3)
 
         // Row 4: Caps, A..L, :/;, "/', ↵ 回车
-        val r4 = landRow(1f)
-        val r4Keys = mutableListOf(Triple("Caps", 0x14, 1.8f))
+        val r4 = landRow(1.1f)
+        val r4Keys = mutableListOf(Triple("Caps", 0x14, 1.95f))
         for (ch in listOf("A", "S", "D", "F", "G", "H", "J", "K", "L")) {
             r4Keys.add(Triple(ch, ch[0].code, 1f))
         }
         r4Keys.add(Triple(":\n;", 0xBA, 1f))
         r4Keys.add(Triple("\"\n'", 0xDE, 1f))
-        r4Keys.add(Triple("↵ 回车", 0x0D, 2.2f))
+        r4Keys.add(Triple("Enter", 0x0D, 2.05f))
         addKeys(r4, r4Keys)
         board.addView(r4)
 
@@ -1898,16 +1872,16 @@ class PhoneRemotePanel(
             return btn
         }
 
-        // Row 5 & Row 6 左右 11.8 : 2.2 精确分栏，确保 ▲ 与 ▼ 像素级垂直对齐
-        val r5 = landRow(1f)
+        // Row 5 & Row 6 左右 12.25 : 2.75 精确分栏，确保 ▲ 与 ▼ 像素级垂直对齐
+        val r5 = landRow(1.1f)
         val r5Left = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 11.8f).apply {
+            layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 12.25f).apply {
                 marginEnd = keyGapPx
             }
         }
-        r5Left.addView(buildModBtn(HidKeyMapper.MOD_SHIFT, "⇧ Shift", 1.8f, keyGapPx))
+        r5Left.addView(buildModBtn(HidKeyMapper.MOD_SHIFT, "Shift", 2.25f, keyGapPx))
         val r5LeftKeys = mutableListOf<Triple<String, Int, Float>>()
         for (ch in listOf("Z", "X", "C", "V", "B", "N", "M")) {
             r5LeftKeys.add(Triple(ch, ch[0].code, 1f))
@@ -1921,25 +1895,25 @@ class PhoneRemotePanel(
         val r5Right = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 2.2f)
+            layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 2.75f)
         }
         addKeys(r5Right, listOf(Triple("▲", 0x26, 1f)), lastEndMarginPx = keyGapPx)
         r5Right.addView(buildModBtn(HidKeyMapper.MOD_SHIFT, "Shift", 1f, 0))
         r5.addView(r5Right)
         board.addView(r5)
 
-        val r6 = landRow(1f)
+        val r6 = landRow(1.03f)
         val r6Left = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 11.8f).apply {
+            layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 12.25f).apply {
                 marginEnd = keyGapPx
             }
         }
         r6Left.addView(buildModBtn(HidKeyMapper.MOD_CTRL, "Ctrl", 1.6f, keyGapPx))
         r6Left.addView(buildModBtn(HidKeyMapper.MOD_WIN, "Win", 1.4f, keyGapPx))
         r6Left.addView(buildModBtn(HidKeyMapper.MOD_ALT, "Alt", 1.4f, keyGapPx))
-        addKeys(r6Left, listOf(Triple("Space 空格", 0x20, 5.2f)), lastEndMarginPx = keyGapPx)
+        addKeys(r6Left, listOf(Triple("空格", 0x20, 5.65f)), lastEndMarginPx = keyGapPx)
         r6Left.addView(buildModBtn(HidKeyMapper.MOD_ALT, "Alt", 1.1f, keyGapPx))
         addKeys(r6Left, listOf(Triple("◀", 0x25, 1.1f)))
         r6.addView(r6Left)
@@ -1947,7 +1921,7 @@ class PhoneRemotePanel(
         val r6Right = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 2.2f)
+            layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 2.75f)
         }
         addKeys(
             r6Right,
@@ -1968,7 +1942,7 @@ class PhoneRemotePanel(
             textSize = 22f
             gravity = Gravity.CENTER
             setTextColor(COLOR_TEXT_SECONDARY)
-            background = pillDrawable(COLOR_SURFACE_VARIANT, dp(8))
+            background = keycap(COLOR_SURFACE_VARIANT, 8)
             contentDescription = "左右拖动调整键盘和触控板大小"
             visibility = View.GONE
             layoutParams = LayoutParams(dp(20), ViewGroup.LayoutParams.MATCH_PARENT).apply {
@@ -2040,7 +2014,7 @@ class PhoneRemotePanel(
             setOnClickListener {
                 isGyroEnabled = !isGyroEnabled
                 updateGyroToggleUi()
-                onToggleGyro(isGyroEnabled)
+                onToggleGyro(shouldTrackGyroNow)
             }
         }
         miniTop.addView(landscapeGyroToggleBtn)
@@ -2238,7 +2212,7 @@ class PhoneRemotePanel(
             gravity = Gravity.CENTER
             isClickable = true
             isFocusable = true
-            background = UiTheme.pressablePillDrawable(bgColor, dp(9).toFloat())
+            background = keycap(bgColor, 9)
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight).apply {
                 marginEnd = endMarginPx
             }
@@ -2310,7 +2284,7 @@ class PhoneRemotePanel(
         }
 
         // 字母页的数字键与 QWERTY 等宽对齐
-        val digitRow = makeRow(0, weight = 0.7f)
+        val digitRow = makeRow(0, weight = 0.85f)
         val abcR1 = makeRow(5)
         val digits = "1234567890"
         val letters = "QWERTYUIOP"
@@ -2604,15 +2578,35 @@ class PhoneRemotePanel(
     private fun showQuickTextDialog() {
         val edit = EditText(context).apply {
             hint = "英文、数字或半角符号"
+            minLines = 2
+            maxLines = 5
+            gravity = Gravity.TOP
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setHintTextColor(COLOR_TEXT_SECONDARY)
+            background = UiTheme.pillDrawable(UiTheme.buttonFillColor(), dp(14).toFloat())
         }
         textEntryActive = true
         onToggleGyro(shouldTrackGyroNow)
         val dialog = AlertDialog.Builder(context)
             .setTitle("发送文本到电脑")
-            .setView(edit)
+            .setView(FrameLayout(context).apply {
+                setPadding(dp(20), dp(12), dp(20), 0)
+                addView(edit)
+            })
             .setPositiveButton("发送", null)
             .setNegativeButton("取消", null)
             .show()
+        dialog.window?.apply {
+            setBackgroundDrawable(UiTheme.pillDrawable(UiTheme.cardFillColor(), dp(22).toFloat(), UiTheme.hairlineColor()))
+            if (android.os.Build.VERSION.SDK_INT >= 31 && UiTheme.isGlassActive) {
+                addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                attributes = attributes.apply { blurBehindRadius = dp(14) }
+            }
+        }
+        edit.requestFocus()
+        edit.post { (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+            ?.showSoftInput(edit, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) }
         dialog.setOnDismissListener {
             textEntryActive = false
             onToggleGyro(shouldTrackGyroNow)
@@ -2723,9 +2717,9 @@ class PhoneRemotePanel(
             val active = (stickyModMask and bit) != 0
             for (btn in list) {
                 btn.background = if (active) {
-                    UiTheme.pressablePillDrawable(UiTheme.accentPrimary(), dp(9).toFloat())
+                    keycap(UiTheme.accentPrimary(), 9)
                 } else {
-                    UiTheme.pressablePillDrawable(COLOR_SURFACE_VARIANT, dp(9).toFloat())
+                    keycap(COLOR_SURFACE_VARIANT, 9)
                 }
                 btn.setTextColor(if (active) UiTheme.onAccentText() else COLOR_TEXT_SECONDARY)
             }
@@ -2737,68 +2731,14 @@ class PhoneRemotePanel(
         val editing = customGamepadView.isEditMode
         gamepadProfileBtn.text = if (native) "标准手柄" else "${customGamepadView.currentProfileName()} ▾"
         gamepadProfileBtn.isEnabled = !native
-        joystickModeBtn.text = when {
-            native -> "模拟摇杆"
-            !customGamepadView.hasJoystick -> "方向键布局"
-            customGamepadView.useArrowKeys -> "摇杆 · 方向键"
-            else -> "摇杆 · WASD"
-        }
-        joystickModeBtn.isEnabled = !native && customGamepadView.hasJoystick
-        joystickModeBtn.setTextColor(if (joystickModeBtn.isEnabled) UiTheme.accentText() else COLOR_TEXT_SECONDARY)
-        gamepadEditBtn.text = if (editing) "完成编辑" else "编辑布局"
+        gamepadEditBtn.text = if (editing) "完成" else "编辑"
         gamepadEditBtn.background = UiTheme.pressablePillDrawable(
             if (editing) UiTheme.accentPrimary() else UiTheme.buttonFillColor(), dp(12).toFloat()
         )
         gamepadEditBtn.setTextColor(if (editing) UiTheme.onAccentText() else COLOR_TEXT_PRIMARY)
-        gamepadFullscreenBtn.text = if (isGamepadFullscreen) "退出全屏" else "横屏全屏"
-        gamepadFullscreenOptionsBtn.text = if (editing) "完成编辑" else "手柄选项"
-        gamepadGyroBtn.visibility = if (native) View.GONE else View.VISIBLE
-        updateGamepadGyroButton()
-    }
-
-    private fun updateGamepadGyroButton() {
-        val enabled = if (activeTab == 4) isGyroEnabled else gyroEnabledByTab[4]
-        gamepadGyroBtn.text = if (enabled) "体感开" else "体感关"
-        gamepadGyroBtn.setTextColor(if (enabled) UiTheme.onAccentText() else COLOR_TEXT_SECONDARY)
-        gamepadGyroBtn.background = UiTheme.pressablePillDrawable(
-            if (enabled) UiTheme.accentPrimary() else UiTheme.buttonFillColor(), dp(12).toFloat()
-        )
-    }
-
-    private fun layoutGamepadToolbar() {
-        gamepadPrimaryRow.removeAllViews()
-        gamepadOptionsRow.removeAllViews()
-        val toolbarIndex = if (isGamepadFullscreen) 1 else 0
-        if (gamepadRoot.indexOfChild(gamepadToolbar) != toolbarIndex) {
-            gamepadRoot.removeView(gamepadToolbar)
-            gamepadRoot.addView(gamepadToolbar, toolbarIndex)
-        }
-        (gamepadToolbar.layoutParams as LayoutParams).apply {
-            topMargin = if (isGamepadFullscreen) dp(5) else 0
-            bottomMargin = if (isGamepadFullscreen) 0 else dp(7)
-        }
-        gamepadPrimaryRow.gravity = if (isGamepadFullscreen) Gravity.END else Gravity.START
-
-        fun add(row: LinearLayout, button: TextView, weight: Float = 1f) {
-            row.addView(button, LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight).apply {
-                if (row.childCount > 0) marginStart = dp(6)
-            })
-        }
-
-        if (isGamepadFullscreen) {
-            gamepadPrimaryRow.addView(gamepadFullscreenOptionsBtn, LayoutParams(dp(104), dp(40)))
-            gamepadPrimaryRow.addView(gamepadFullscreenBtn, LayoutParams(dp(104), dp(40)).apply {
-                marginStart = dp(6)
-            })
-            gamepadOptionsRow.visibility = View.GONE
-        } else {
-            add(gamepadPrimaryRow, gamepadProfileBtn, 1.45f)
-            add(gamepadPrimaryRow, gamepadFullscreenBtn)
-            add(gamepadOptionsRow, gamepadDeviceBtn)
-            add(gamepadOptionsRow, joystickModeBtn, 1.25f)
-            add(gamepadOptionsRow, gamepadEditBtn)
-            gamepadOptionsRow.visibility = View.VISIBLE
-        }
+        gamepadFullscreenBtn.text = if (editing) "横屏编辑" else "全屏"
+        gamepadReturnBtn.text = if (editing) "完成编辑" else "‹ 返回"
+        gamepadReturnBtn.contentDescription = if (editing) "完成横屏编辑" else "返回手柄布局，长按可编辑"
     }
 
     private fun buildGamepadTab(): View {
@@ -2806,7 +2746,6 @@ class PhoneRemotePanel(
             orientation = VERTICAL
             layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
-        gamepadRoot = root
 
         fun toolbarButton(label: String, primary: Boolean = false, click: () -> Unit): TextView =
             TextView(context).apply {
@@ -2825,44 +2764,38 @@ class PhoneRemotePanel(
             }
 
         gamepadProfileBtn = toolbarButton("选择布局") { customGamepadView.showProfilePickerDialog() }
-        gamepadFullscreenBtn = toolbarButton("横屏全屏", primary = true) { onToggleGamepadFullscreen(!isGamepadFullscreen) }
-        gamepadDeviceBtn = toolbarButton("键鼠 ▾") { onOpenDeviceType() }
-        gamepadConnectionBtn = toolbarButton("连接蓝牙") { onOpenBtPicker() }
-        gamepadGyroBtn = toolbarButton("体感关") {
-            isGyroEnabled = !isGyroEnabled
-            updateGyroToggleUi()
-            onToggleGyro(shouldTrackGyroNow)
-        }
-        joystickModeBtn = toolbarButton("摇杆 · WASD") {
-            customGamepadView.useArrowKeys = !customGamepadView.useArrowKeys
-            updateGamepadToolbar()
-        }
-        gamepadEditBtn = toolbarButton("编辑布局") { customGamepadView.isEditMode = !customGamepadView.isEditMode }
-        gamepadFullscreenOptionsBtn = toolbarButton("手柄选项") {
-            if (customGamepadView.isEditMode) {
-                customGamepadView.isEditMode = false
-            } else {
-                val options = listOf(gamepadConnectionBtn, gamepadProfileBtn, gamepadDeviceBtn,
-                    joystickModeBtn, gamepadGyroBtn, gamepadEditBtn)
-                    .filter { it.isEnabled && it.visibility == View.VISIBLE }
-                AlertDialog.Builder(context)
-                    .setTitle("手柄选项")
-                    .setItems(options.map { it.text }.toTypedArray()) { _, index ->
-                        options[index].performClick()
-                    }
-                    .show()
+        gamepadFullscreenBtn = toolbarButton("全屏", primary = true) { onToggleGamepadFullscreen(true) }
+        gamepadReturnBtn = toolbarButton("‹ 返回") {
+            if (customGamepadView.isEditMode) customGamepadView.isEditMode = false
+            else onToggleGamepadFullscreen(false)
+        }.apply {
+            visibility = View.GONE
+            setOnLongClickListener {
+                if (!customGamepadView.isEditMode) customGamepadView.isEditMode = true
+                true
             }
+        }
+        gamepadEditBtn = toolbarButton("编辑") {
+            customGamepadView.isEditMode = !customGamepadView.isEditMode
+        }.apply {
+            contentDescription = "编辑布局，长按直接横屏编辑"
+            setOnLongClickListener {
+                customGamepadView.isEditMode = true
+                onToggleGamepadFullscreen(true)
+                true
+            }
+        }
+        fun add(row: LinearLayout, button: TextView, weight: Float = 1f) {
+            row.addView(button, LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight).apply {
+                if (row.childCount > 0) marginStart = dp(6)
+            })
         }
 
-        gamepadPrimaryRow = row(dp(44))
-        gamepadOptionsRow = row(dp(44), topMargin = dp(6))
-        gamepadToolbar = LinearLayout(context).apply {
-            orientation = VERTICAL
-            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(7)
-            }
-            addView(gamepadPrimaryRow)
-            addView(gamepadOptionsRow)
+        gamepadToolbar = row(dp(42)).apply {
+            (layoutParams as LayoutParams).bottomMargin = dp(6)
+            add(this, gamepadProfileBtn, 2.1f)
+            add(this, gamepadEditBtn)
+            add(this, gamepadFullscreenBtn)
         }
         root.addView(gamepadToolbar)
 
@@ -2873,14 +2806,18 @@ class PhoneRemotePanel(
             onGamepadButton = onGamepadButton,
             onLeftHoldChanged = onLeftHoldChanged,
             onRightHoldChanged = onRightHoldChanged,
+            onMiddleHoldChanged = onMiddleHoldChanged,
             onTouchMove = onMoveDelta,
             onEditModeChanged = { updateGamepadToolbar() },
             onProfileChanged = { updateGamepadToolbar() }
-        ).apply {
+        )
+        root.addView(FrameLayout(context).apply {
             layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        }
-        root.addView(customGamepadView)
-        layoutGamepadToolbar()
+            addView(customGamepadView, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            ))
+            addView(gamepadReturnBtn, FrameLayout.LayoutParams(dp(72), dp(38), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        })
         updateGamepadToolbar()
         return root
     }

@@ -22,6 +22,7 @@ import android.widget.TextView
 import com.watch.gyrotouchpad.model.GamepadControlItem
 import com.watch.gyrotouchpad.model.GamepadControlKind
 import com.watch.gyrotouchpad.model.GamepadControlShape
+import com.watch.gyrotouchpad.model.GamepadGamePresets
 import com.watch.gyrotouchpad.model.GamepadLayoutRepository
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -43,6 +44,7 @@ class CustomizableGamepadView(
     private val onGamepadButton: (gamepadBit: Int, down: Boolean) -> Unit,
     private val onLeftHoldChanged: (Boolean) -> Unit,
     private val onRightHoldChanged: (Boolean) -> Unit,
+    private val onMiddleHoldChanged: (Boolean) -> Unit,
     private val onTouchMove: (Int, Int) -> Unit,
     private val onEditModeChanged: (Boolean) -> Unit = {},
     private val onProfileChanged: (String) -> Unit = {}
@@ -55,6 +57,7 @@ class CustomizableGamepadView(
     private var activeProfileIdx: Int = repo.activeProfileIndex()
     private var presetPositions = GamepadControlItem.profileDefaults(activeProfileIdx).associateBy { it.id }
     val nativeMode: Boolean get() = activeProfileIdx == GamepadControlItem.NATIVE_PROFILE
+    val usesWasdPreset: Boolean get() = GamepadGamePresets.usesWasd(activeProfileIdx)
     val hasJoystick: Boolean get() = joystickView != null
     private val heldKeys = mutableMapOf<Int, Int>()
     private val heldPadButtons = mutableMapOf<Int, Int>()
@@ -76,6 +79,7 @@ class CustomizableGamepadView(
 
     // 编辑模式底部悬浮微调栏
     private val editDock: LinearLayout
+    private val selectionRow: LinearLayout
     private val dockSelectedLabel: TextView
     private val dockScaleLabel: TextView
     private val dockRenameBtn: TextView
@@ -152,7 +156,7 @@ class CustomizableGamepadView(
     var useArrowKeys: Boolean = repo.useArrowKeys()
         set(value) {
             if (field == value) return
-            joystickView?.useArrowKeys = value
+            joystickView?.useArrowKeys = value && !usesWasdPreset
             field = value
             repo.setUseArrowKeys(value)
         }
@@ -171,7 +175,7 @@ class CustomizableGamepadView(
             }
             joystickView?.interactionEnabled = !value
             joystickDragOverlay?.visibility = if (value) View.VISIBLE else View.GONE
-            joystickEditTag?.visibility = if (value) View.VISIBLE else View.GONE
+            joystickEditTag?.visibility = if (value || usesWasdPreset) View.VISIBLE else View.GONE
             editDock.visibility = if (value) View.VISIBLE else View.GONE
             requestLayout()
             updateCanvasStyle()
@@ -199,7 +203,7 @@ class CustomizableGamepadView(
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40f))
         }
-        val selectionRow = toolRow()
+        selectionRow = toolRow()
         dockSelectedLabel = TextView(context).apply {
             setTextColor(Color.rgb(186, 220, 255))
             textSize = 13f
@@ -250,6 +254,29 @@ class CustomizableGamepadView(
 
         rebuildControlViews()
         updateEditDockUi()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val height = MeasureSpec.getSize(heightMeasureSpec)
+        val compact = width > height && width >= dp(540f)
+        val orientation = if (compact) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        if (editDock.orientation != orientation) {
+            editDock.orientation = orientation
+            listOf(selectionRow, editActions, placementActions).forEachIndexed { index, row ->
+                row.layoutParams = LinearLayout.LayoutParams(
+                    if (compact) 0 else ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(40f),
+                    if (!compact) 0f else if (index == 0) 0.9f else 1.1f
+                ).apply {
+                    if (index != 0) {
+                        topMargin = if (compact) 0 else dp(5f)
+                        marginStart = if (compact) dp(8f) else 0
+                    }
+                }
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -327,11 +354,12 @@ class CustomizableGamepadView(
             GamepadControlKind.KEY_BUTTON -> sendHeldKey(item.vkCode, down)
             GamepadControlKind.MOUSE_LEFT -> dispatchCounted(heldMouseButtons, 1, down) { _, held -> onLeftHoldChanged(held) }
             GamepadControlKind.MOUSE_RIGHT -> dispatchCounted(heldMouseButtons, 2, down) { _, held -> onRightHoldChanged(held) }
+            GamepadControlKind.MOUSE_MIDDLE -> dispatchCounted(heldMouseButtons, 4, down) { _, held -> onMiddleHoldChanged(held) }
             GamepadControlKind.JOYSTICK -> Unit
         }
     }
 
-    fun currentProfileName(): String = if (nativeMode) "标准手柄" else repo.profileNames[activeProfileIdx]
+    fun currentProfileName(): String = if (nativeMode) "标准手柄" else repo.profileName(activeProfileIdx)
 
     fun setNativeMode(enabled: Boolean) {
         if (nativeMode == enabled) return
@@ -356,14 +384,17 @@ class CustomizableGamepadView(
     fun showProfilePickerDialog() {
         if (nativeMode) return
         releaseAllControls()
-        AlertDialog.Builder(context)
-            .setTitle("选择键鼠布局")
-            .setSingleChoiceItems(repo.profileNames.toTypedArray(), activeProfileIdx) { dialog, which ->
-                loadProfile(which)
-                dialog.dismiss()
-            }
-            .setNegativeButton("取消", null)
-            .show()
+        GamepadPresetPicker(
+            context = context,
+            activeId = activeProfileIdx,
+            nameOf = repo::profileName,
+            onSelect = { profileId ->
+                if (isEditMode) isEditMode = false
+                loadProfile(profileId)
+            },
+            onToggleMovement = if (hasJoystick && !usesWasdPreset) ({ useArrowKeys = !useArrowKeys }) else null,
+            alternateMovement = useArrowKeys
+        ).show()
     }
 
     private fun confirmReset() {
@@ -442,7 +473,7 @@ class CustomizableGamepadView(
                 onKeyStateChange = ::sendHeldKey,
                 onAxisChange = { x, y -> if (nativeMode) onGamepadAxis(x, y) }
             ).apply {
-                useArrowKeys = this@CustomizableGamepadView.useArrowKeys
+                useArrowKeys = this@CustomizableGamepadView.useArrowKeys && !usesWasdPreset
                 interactionEnabled = !this@CustomizableGamepadView.isEditMode
                 layoutParams = LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -457,7 +488,7 @@ class CustomizableGamepadView(
                 gravity = Gravity.CENTER
                 background = borderedDrawable(Color.argb(190, 13, 19, 31), Color.parseColor("#38BDF8"), dp(8f))
                 setPadding(dp(6f), dp(2f), dp(6f), dp(2f))
-                visibility = if (isEditMode) View.VISIBLE else View.GONE
+                visibility = if (isEditMode || usesWasdPreset) View.VISIBLE else View.GONE
                 layoutParams = LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -626,8 +657,11 @@ class CustomizableGamepadView(
             (cw - dp(8f)).coerceAtLeast(dp(24f))
         }
         val maxH = (ch - dp(8f)).coerceAtLeast(dp(24f))
-        val desiredW = dp(item.baseWidthDp * item.scale).coerceIn(dp(24f), maxW)
-        val desiredH = dp(item.baseHeightDp * item.scale).coerceIn(dp(24f), maxH)
+        val viewportScale = if (usesWasdPreset) {
+            minOf(cw / dp(430f).toFloat(), ch / dp(316f).toFloat(), 1f)
+        } else 1f
+        val desiredW = dp(item.baseWidthDp * item.scale * viewportScale).coerceIn(dp(24f), maxW)
+        val desiredH = dp(item.baseHeightDp * item.scale * viewportScale).coerceIn(dp(24f), maxH)
         val diameter = minOf(desiredW, desiredH)
         val wPx = if (item.shape == GamepadControlShape.CIRCLE) diameter else desiredW
         val hPx = if (item.shape == GamepadControlShape.CIRCLE) diameter else desiredH
@@ -690,7 +724,7 @@ class CustomizableGamepadView(
             item.shape == GamepadControlShape.PILL -> 13
             else -> 16
         }
-        tv.setAutoSizeTextTypeUniformWithConfiguration(9, maxSp, 1, TypedValue.COMPLEX_UNIT_SP)
+        tv.setAutoSizeTextTypeUniformWithConfiguration(if (usesWasdPreset) 8 else 9, maxSp, 1, TypedValue.COMPLEX_UNIT_SP)
         if (nativeMode && item.gamepadBit == 0 && !isEditMode) tv.alpha = 0.42f
 
         val cornerPx = when (item.shape) {

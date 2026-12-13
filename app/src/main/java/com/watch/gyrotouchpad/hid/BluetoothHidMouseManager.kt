@@ -85,10 +85,28 @@ class BluetoothHidMouseManager(
     private var isAppRegistered = false
     private var unregistering = false
     private var attempt: Attempt? = null
+    private var failedDevice: BluetoothDevice? = null
     private var disconnectingHost: BluetoothDevice? = null
     private var inboundHost: BluetoothDevice? = null
     private var lastHost = lastHostAddress
     private var triedAutoConnect = false
+    private var reconnectTarget: BluetoothDevice? = null
+    private val reconnect = Runnable {
+        val host = reconnectTarget ?: return@Runnable
+        reconnectTarget = null
+        if (active && isAppRegistered && !unregistering && !isScanning &&
+            attempt == null && inboundHost == null && reportSession == null &&
+            disconnectingHost == null && hasBluetoothPermission() &&
+            host.bondState == BluetoothDevice.BOND_BONDED) {
+            pairAndConnect(host, automatic = true)
+        }
+    }
+    private var automaticAttempt = false
+    private fun cancelReconnect() {
+        mainHandler.removeCallbacks(reconnect)
+        mainHandler.removeCallbacks(autoConnect)
+        reconnectTarget = null
+    }
     private val discoveredMap = LinkedHashMap<String, DiscoveredDevice>()
     private var isScanning = false
 
@@ -112,6 +130,11 @@ class BluetoothHidMouseManager(
     private val connectTimeout = Runnable {
         val pending = attempt
         val hid = hidDevice
+        if (pending != null && hid != null && isAppRegistered && !unregistering &&
+            hasBluetoothPermission() && hid.getConnectionState(pending.device) == BluetoothProfile.STATE_CONNECTED) {
+            confirmConnected(pending.device)
+            return@Runnable
+        }
         val hostToCancel = if (pending?.startedHidConnection == true) pending.device else inboundHost
         if (pending != null) failAttempt() else {
             inboundHost = null
@@ -329,6 +352,7 @@ class BluetoothHidMouseManager(
             override fun onServiceDisconnected(profile: Int) {
                 mainHandler.post {
                     if (profileListener !== this || !active) return@post
+                    if (reportSession != null) triedAutoConnect = false
                     resetProfile()
                     start()
                 }
@@ -367,6 +391,8 @@ class BluetoothHidMouseManager(
                 mainHandler.removeCallbacks(profileTimeout)
                 if (!registered) {
                     val shouldRegisterAgain = unregistering || isAppRegistered
+                    if (!unregistering && reportSession != null) triedAutoConnect = false
+                    attempt?.startedHidConnection = false
                     registration = null
                     isAppRegistered = false
                     unregistering = false
@@ -374,7 +400,10 @@ class BluetoothHidMouseManager(
                     clearReportSession()
                     inboundHost = null
                     disconnectingHost = null
-                    if (shouldRegisterAgain) registerHidApp(hid) else {
+                    if (shouldRegisterAgain) {
+                        updateState()
+                        registerHidApp(hid)
+                    } else {
                         resetProfile()
                         publishState(HidConnectionState.Unsupported)
                     }
@@ -418,7 +447,8 @@ class BluetoothHidMouseManager(
     private fun resetProfile() {
         mainHandler.removeCallbacks(profileTimeout)
         mainHandler.removeCallbacks(connectTimeout)
-        mainHandler.removeCallbacks(autoConnect)
+        cancelReconnect()
+        failedDevice = null
         attempt = null
         inboundHost = null
         disconnectingHost = null
@@ -439,7 +469,8 @@ class BluetoothHidMouseManager(
 
     fun startScan(): Boolean {
         val bluetooth = adapter ?: return false
-        if (!active || !hasScanPermission() || !bluetooth.isEnabled) return false
+        if (!active || attempt != null || inboundHost != null || !hasScanPermission() || !bluetooth.isEnabled) return false
+        cancelReconnect()
         stopScan()
         discoveredMap.clear()
         isScanning = runCatching { bluetooth.startDiscovery() }.getOrDefault(false)
@@ -479,31 +510,39 @@ class BluetoothHidMouseManager(
         val match = pairedHosts.firstOrNull { it.address.equals(lastHost, ignoreCase = true) }
             ?: pairedHosts.filter { it.majorClass == BluetoothClass.Device.Major.COMPUTER }.singleOrNull()
             ?: return
-        connectToHost(match)
+        pairAndConnect(match.device, automatic = true)
+    }
+
+    fun retryFailedConnection() {
+        val device = failedDevice ?: return
+        if (hasBluetoothPermission() && reportSession?.host != device) pairAndConnect(device)
     }
 
     fun connectToHost(host: PairedHost) = pairAndConnect(host.device)
 
-    fun pairAndConnect(device: BluetoothDevice) {
+    fun pairAndConnect(device: BluetoothDevice, automatic: Boolean = false) {
         if (!active || attempt != null || !hasBluetoothPermission() || adapter?.isEnabled != true) return
+        cancelReconnect()
+        failedDevice = null
+        automaticAttempt = automatic
         triedAutoConnect = true
         stopScan()
         cancelDiscovery()
         if (reportSession?.host == device) return
         val bond = device.bondState
         attempt = Attempt(device, bond == BluetoothDevice.BOND_BONDED)
-        armConnectTimeout()
+        armConnectTimeout(if (bond == BluetoothDevice.BOND_BONDED) TIMEOUT_MS else 60_000L)
         updateState()
         when (bond) {
             BluetoothDevice.BOND_BONDED -> advanceAttempt()
             BluetoothDevice.BOND_BONDING -> Unit
-            else -> if (!device.createBond()) failAttempt()
+            else -> if (!runCatching { device.createBond() }.getOrDefault(false)) failAttempt()
         }
     }
 
-    private fun armConnectTimeout() {
+    private fun armConnectTimeout(delay: Long = TIMEOUT_MS) {
         mainHandler.removeCallbacks(connectTimeout)
-        mainHandler.postDelayed(connectTimeout, TIMEOUT_MS)
+        mainHandler.postDelayed(connectTimeout, delay)
     }
 
     private fun advanceAttempt() {
@@ -548,7 +587,7 @@ class BluetoothHidMouseManager(
                 cancelDiscovery()
                 pending.startedHidConnection = true
                 armConnectTimeout()
-                if (!hid.connect(device)) failAttempt()
+                if (!runCatching { hid.connect(device) }.getOrDefault(false)) failAttempt()
             }
         }
     }
@@ -569,7 +608,14 @@ class BluetoothHidMouseManager(
                 }
             }
             BluetoothProfile.STATE_DISCONNECTED -> {
-                if (reportSession?.host == device) clearReportSession()
+                if (reportSession?.host == device) {
+                    clearReportSession()
+                    if (attempt == null && disconnectingHost == null && !isScanning) {
+                        cancelReconnect()
+                        reconnectTarget = device
+                        mainHandler.postDelayed(reconnect, 2_000L)
+                    }
+                }
                 if (inboundHost == device) {
                     inboundHost = null
                     if (attempt == null) mainHandler.removeCallbacks(connectTimeout)
@@ -590,6 +636,8 @@ class BluetoothHidMouseManager(
     private fun confirmConnected(device: BluetoothDevice) {
         val hid = hidDevice ?: return
         if (disconnectingHost == device) return
+        cancelReconnect()
+        failedDevice = null
         if (attempt?.device == device) attempt = null
         inboundHost = null
         if (attempt == null) mainHandler.removeCallbacks(connectTimeout)
@@ -608,15 +656,18 @@ class BluetoothHidMouseManager(
 
     private fun failAttempt() {
         val failed = attempt ?: return
+        failedDevice = failed.device
         attempt = null
         disconnectingHost = null
         mainHandler.removeCallbacks(connectTimeout)
         updateState()
-        observer?.onConnectFailed(safeDeviceName(failed.device), failed.alreadyBonded)
+        if (!automaticAttempt) observer?.onConnectFailed(safeDeviceName(failed.device), failed.alreadyBonded)
+        automaticAttempt = false
     }
 
     fun switchDeviceType(newType: HidDeviceType) {
         if (deviceType == newType) return
+        cancelReconnect()
         deviceType = newType
         if (!active) return
         val currentHost = reportSession?.host
@@ -641,12 +692,17 @@ class BluetoothHidMouseManager(
     }
 
     fun disconnect() {
-        val host = reportSession?.host ?: attempt?.device ?: inboundHost ?: return
+        cancelReconnect()
+        val pending = attempt
+        val host = pending?.device ?: inboundHost ?: reportSession?.host ?: return
         attempt = null
         inboundHost = null
         triedAutoConnect = true
-        mainHandler.removeCallbacks(autoConnect)
         mainHandler.removeCallbacks(connectTimeout)
+        if (pending != null && !pending.startedHidConnection) {
+            updateState()
+            return
+        }
         val hid = hidDevice
         if (hid == null || !hasBluetoothPermission()) {
             clearReportSession()
@@ -692,6 +748,7 @@ class BluetoothHidMouseManager(
     }
 
     fun sendMouseMove(dx: Int, dy: Int) {
+        if (reportSession == null || deviceType == HidDeviceType.TOUCHSCREEN) return
         if (dx == 0 && dy == 0) return
         var sx = 0
         var sy = 0
@@ -820,6 +877,12 @@ class BluetoothHidMouseManager(
 
     fun clickMiddle() {
         performClick(BUTTON_MIDDLE)
+    }
+
+    fun setMiddleButton(down: Boolean) {
+        flushCoalescedMove(fromTimer = false)
+        currentButtonMask = if (down) currentButtonMask or BUTTON_MIDDLE else currentButtonMask and BUTTON_MIDDLE.inv()
+        sendReport(buttons = currentButtonMask, dx = 0, dy = 0, wheel = 0)
     }
 
     fun setLeftButton(down: Boolean) {
