@@ -927,8 +927,8 @@ class MainActivity : Activity() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            val edge = if (resources.configuration.isScreenRound) dp(16) else dp(9)
-            setPadding(edge, dp(16), edge, dp(28))
+            val edge = if (resources.configuration.isScreenRound) dp(16) else dp(8)
+            setPadding(edge, dp(12), edge, dp(26))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -937,9 +937,6 @@ class MainActivity : Activity() {
 
         container.addView(TextView(this).apply {
             text = getString(R.string.app_name)
-            isSingleLine = true
-            maxWidth = dp(146)
-            setAutoSizeTextTypeUniformWithConfiguration(10, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
             setTextColor(COLOR_TEXT_PRIMARY)
             textSize = 15.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -991,8 +988,9 @@ class MainActivity : Activity() {
 
         // 主入口 1：进入全屏触控板（依旧保持完整全屏！）
         container.addView(TextView(this).apply {
-            text = "体感鼠标"
-            contentDescription = "进入全屏体感触控板"
+            text = "进入全屏触控板"
+            maxLines = 1
+            setAutoSizeTextTypeUniformWithConfiguration(10, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
             setTextColor(Color.parseColor("#001E2B"))
             textSize = 14.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -1005,7 +1003,9 @@ class MainActivity : Activity() {
 
         // 主入口 2：手表快捷遥控（PPT 翻页 / 音量 / 滚轮 / 媒体）
         container.addView(TextView(this).apply {
-            text = "演示与媒体"
+            text = "快捷遥控 (PPT / 音量)"
+            maxLines = 1
+            setAutoSizeTextTypeUniformWithConfiguration(9, 13, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
             setTextColor(COLOR_ACCENT_GREEN)
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
@@ -1045,7 +1045,9 @@ class MainActivity : Activity() {
 
         // 主入口 4：设置
         container.addView(TextView(this).apply {
-            text = "设置与校准"
+            text = "设置（灵敏度 / 防抖 / 连接）"
+            maxLines = 1
+            setAutoSizeTextTypeUniformWithConfiguration(9, 13, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
             setTextColor(COLOR_TEXT_PRIMARY)
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -1111,8 +1113,8 @@ class MainActivity : Activity() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            val edge = if (resources.configuration.isScreenRound) dp(14) else dp(9)
-            setPadding(edge, dp(15), edge, dp(32))
+            val edge = if (resources.configuration.isScreenRound) dp(14) else dp(10)
+            setPadding(edge, dp(12), edge, dp(24))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1128,14 +1130,12 @@ class MainActivity : Activity() {
             setOnClickListener { switchTo(ScreenPage.HOME) }
         })
 
-        container.addView(PresentationTimerView(this, true, presentationClock, ::triggerDoubleFeedback),
-            LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(7) })
         // PPT 翻页
         val r1 = buildRow()
-        r1.addView(watchKeyBtn("‹ 上一页", COLOR_SURFACE_VARIANT, COLOR_TEXT_PRIMARY, 1f, dp(4)) {
+        r1.addView(watchKeyBtn("◀ 上一页", COLOR_SURFACE_VARIANT, COLOR_TEXT_PRIMARY, 1f, dp(4)) {
             dispatchKeyTap(0x21, 0)
         })
-        r1.addView(watchKeyBtn("下一页 ›", COLOR_ACCENT_GREEN, Color.parseColor("#001E2B"), 1f, 0) {
+        r1.addView(watchKeyBtn("下一页 ▶", COLOR_ACCENT_GREEN, Color.parseColor("#001E2B"), 1f, 0) {
             dispatchKeyTap(0x22, 0)
         })
         container.addView(r1)
@@ -1183,6 +1183,8 @@ class MainActivity : Activity() {
             dispatchKeyTap(0xB0, 0)
         })
         container.addView(track)
+        container.addView(PresentationTimerView(this, true, presentationClock, ::triggerDoubleFeedback),
+            LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
 
         scroll.addView(container)
         return scroll
@@ -2364,6 +2366,18 @@ class MainActivity : Activity() {
                         override fun onStopTrackingTouch(sb: SeekBar?) = Unit
                     })
                 }.also { sec.addView(it) }
+                sec.addView(TextView(this).apply {
+                    text = "触控手势与精细模式  ›"
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setTextColor(COLOR_ACCENT_CYAN)
+                    background = pillDrawable(COLOR_SURFACE_VARIANT, dp(14))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)).apply {
+                        bottomMargin = dp(8)
+                    }
+                    setOnClickListener { phoneRemotePanel?.openGestureCard() }
+                })
             }
 
             // 滚轮灵敏度
@@ -2646,7 +2660,9 @@ class MainActivity : Activity() {
                 setOnClickListener {
                     val oldStyle = settings.uiStyle
                     val defaults = TouchpadSettings()
+                    padPrefs.edit().remove("precision").remove("shortcuts").apply()
                     updateSettings(defaults)
+                    applyGestures()
                     hidMouseManager?.switchDeviceType(defaults.hidDeviceType)
                     syncDeviceTypeUi()
                     updateConnectionUi()
@@ -2737,7 +2753,11 @@ class MainActivity : Activity() {
 
         vibrationBtn.text = settings.vibrationLevel.label
         keySoundSwitch.isChecked = settings.keySoundEnabled
-        volumeKeyModeBtn.text = "选择功能 · ${settings.volumeKeyMode.label}"
+        val volumeMode = settings.volumeKeyMode
+        volumeKeyModeBtn.text = if (isWatch || volumeMode == VolumeKeyMode.MOUSE_BUTTONS) {
+            volumeMode.shortLabel
+        } else volumeMode.label
+        volumeKeyModeBtn.contentDescription = "音量键功能：${volumeMode.label}"
 
         invertXSwitch.isChecked = settings.invertX
         invertYSwitch.isChecked = settings.invertY
@@ -2767,7 +2787,7 @@ class MainActivity : Activity() {
         val typeShort = settings.hidDeviceType.shortLabel
         val fullscreenExit = if (isWatch) "‹ 返回主页" else "‹ 退出全屏"
 
-        modeQuickSwitchBtn.text = typeShort + "  ›"
+        modeQuickSwitchBtn.text = "经典 HID · ${typeShort} ›"
         val state = hidState
         onboardingOverlay?.updateConnection(state)
         val (color, label, subLabel) = when (state) {

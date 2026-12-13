@@ -592,9 +592,9 @@ class TouchpadView(
             }
             dotGridPaint.color = Color.argb(38, 255, 255, 255)
         } else {
-            statusBadgePaint.color = if (precision) 0xff0d2130.toInt() else 0xff0e1624.toInt()
+            statusBadgePaint.color = if (precision) 0xff0d2130.toInt() else 0xff080c14.toInt()
             canvas.drawRoundRect(frameRect, corner, corner, statusBadgePaint)
-            dotGridPaint.color = if (precision) 0xff235268.toInt() else 0xff233148.toInt()
+            dotGridPaint.color = if (precision) 0xff235268.toInt() else 0xff182336.toInt()
         }
         frameClipPath.reset()
         frameClipPath.addRoundRect(frameRect, corner, corner, Path.Direction.CW)
@@ -617,11 +617,11 @@ class TouchpadView(
                 borderPaint.strokeWidth = dp(2.2f)
             }
         }
-        if (!isDragging && !longPressPending) {
+        if (precision && !isDragging && !longPressPending) {
             borderPaint.strokeWidth = dp(1.1f)
-            borderPaint.color = if (precision) UiTheme.accentText() else UiTheme.hairlineColor()
+            borderPaint.color = UiTheme.accentText()
         }
-        canvas.drawRoundRect(frameRect, corner, corner, borderPaint)
+        if (precision || isDragging || longPressPending) canvas.drawRoundRect(frameRect, corner, corner, borderPaint)
 
         val effectsClipSave = canvas.save()
         canvas.clipPath(frameClipPath)
@@ -707,16 +707,14 @@ class TouchpadView(
             "绝对坐标触摸屏 · 单指点触与滑动控制"
         } else if (precision) {
             "精细移动  ·  ¼ 速度"
-        } else if (enableTouchMove && shortcutsEnabled && shortcutGesture != null) {
-            "双指轻点右键  ·  捏合缩放  ·  横滑切页"
         } else if (enableTouchMove) {
-            "双指滚动  ·  长按后移动拖拽"
+            "单/双击左键 · 长按右键 · 长按移动拖拽 · 双指滚轮"
         } else {
-            "轻点左键  ·  长按右键"
+            "单/双击左键 · 长按右键 · 长按移动拖拽"
         }
-        hintPaint.color = if (precision) UiTheme.accentText() else 0xff90a1b9.toInt()
-        if (width > hintPaint.measureText(hint) + dp(28f) && height > dp(88f)) {
-            canvas.drawText(hint, cx, height - dp(16f), hintPaint)
+        hintPaint.color = if (precision) UiTheme.accentText() else Color.argb(145, 100, 116, 139)
+        if (width > hintPaint.measureText(hint) + dp(20f) && height > dp(72f)) {
+            canvas.drawText(hint, cx, height - dp(12f), hintPaint)
         }
 
         canvas.restoreToCount(effectsClipSave)

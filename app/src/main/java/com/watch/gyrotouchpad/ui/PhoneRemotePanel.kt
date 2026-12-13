@@ -92,9 +92,6 @@ class PhoneRemotePanel(
     private val topBar: LinearLayout
     private val statusDot: View
     private val statusText: TextView
-    private val profileText: TextView
-    private lateinit var precisionButton: TextView
-    private lateinit var gestureStrip: LinearLayout
     private var shortcutMode = true
     private var fineMode = false
     private var comboMode = true
@@ -110,7 +107,6 @@ class PhoneRemotePanel(
     private var landscapeAirClickPad: TouchpadView? = null
     private val landscapeTouchpadBtn: TextView
     private val landscapeInputBtn: TextView
-    private lateinit var landscapeVolumeBtn: TextView
 
     private val volBindHintText: TextView
 
@@ -125,9 +121,9 @@ class PhoneRemotePanel(
     private var safeLeftInsetPx = 0
     private var safeRightInsetPx = 0
 
-    private fun portraitTopPaddingPx(): Int = maxOf(dp(24), safeTopInsetPx + dp(9))
+    private fun portraitTopPaddingPx(): Int = maxOf(dp(40), safeTopInsetPx + dp(10))
     private fun landscapeLeftPaddingPx(): Int = maxOf(dp(6), safeLeftInsetPx + dp(4))
-    private fun landscapeRightPaddingPx(): Int = maxOf(dp(12), safeRightInsetPx + dp(4))
+    private fun landscapeRightPaddingPx(): Int = maxOf(dp(14), safeRightInsetPx + dp(4))
 
     // 触控板 3D 滚轮 & 横屏键盘左侧滚轮
     private lateinit var scrollWheelView: ScrollWheelView
@@ -177,7 +173,6 @@ class PhoneRemotePanel(
 
     var pauseGyroWhileTyping = true
     private var textEntryActive = false
-    private var selectedVolumeMode: VolumeKeyMode = VolumeKeyMode.PC_VOLUME
 
     val shouldTrackGyroNow: Boolean
         get() = if (textEntryActive && pauseGyroWhileTyping) false else when (activeTab) {
@@ -242,7 +237,7 @@ class PhoneRemotePanel(
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(50)
+                dp(40)
             )
         }
 
@@ -252,7 +247,7 @@ class PhoneRemotePanel(
             background = if (UiTheme.isGlassActive) {
                 pillDrawable(UiTheme.cardFillColor(), dp(16))
             } else {
-                borderedRectDrawable(Color.parseColor("#111827"), Color.parseColor("#1E293B"), dp(16))
+                borderedRectDrawable(Color.parseColor("#111827"), Color.parseColor("#1E293B"), dp(13))
             }
             setPadding(dp(10), 0, dp(10), 0)
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
@@ -277,23 +272,9 @@ class PhoneRemotePanel(
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT)
+            layoutParams = LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        profileText = TextView(context).apply {
-            text = "键鼠遥控"
-            maxLines = 1
-            textSize = 10f
-            setTextColor(COLOR_TEXT_SECONDARY)
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        val info = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(statusText)
-            addView(profileText)
-            layoutParams = LayoutParams(0, -1, 1f)
-        }
-        statusPill.addView(info)
+        statusPill.addView(statusText)
 
         statusPill.addView(TextView(context).apply {
             text = "›"
@@ -307,13 +288,15 @@ class PhoneRemotePanel(
         topBar.addView(TextView(context).apply {
             text = "全屏"
             setTextColor(COLOR_TEXT_PRIMARY)
+            maxLines = 1
+            setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_SP)
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            background = pillDrawable(UiTheme.buttonFillColor(), dp(16))
-            setPadding(dp(3), 0, dp(3), 0)
+            background = pillDrawable(UiTheme.buttonFillColor(), dp(13))
+            setPadding(dp(9), 0, dp(9), 0)
             layoutParams = LayoutParams(
-                dp(46),
+                dp(48),
                 ViewGroup.LayoutParams.MATCH_PARENT
             ).apply { marginEnd = dp(5) }
             setOnClickListener { onEnterFullscreenTouchpad() }
@@ -328,7 +311,7 @@ class PhoneRemotePanel(
             setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_SP)
             setPadding(dp(3), 0, dp(3), 0)
             layoutParams = LayoutParams(
-                dp(46),
+                dp(48),
                 ViewGroup.LayoutParams.MATCH_PARENT
             ).apply { marginEnd = dp(5) }
             setOnClickListener {
@@ -345,20 +328,20 @@ class PhoneRemotePanel(
         topBar.addView(gyroToggleBtn)
 
         deviceTypeBtn = TextView(context).apply {
-            text = "音量键"
-            contentDescription = "选择音量键功能"
+            text = "键鼠"
+            setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_SP)
             setTextColor(COLOR_TEXT_PRIMARY)
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             maxLines = 1
-            background = pillDrawable(UiTheme.buttonFillColor(), dp(16))
-            setPadding(dp(3), 0, dp(3), 0)
+            background = pillDrawable(UiTheme.buttonFillColor(), dp(13))
+            setPadding(dp(9), 0, dp(9), 0)
             layoutParams = LayoutParams(
-                dp(46),
+                dp(48),
                 ViewGroup.LayoutParams.MATCH_PARENT
             ).apply { marginEnd = dp(5) }
-            setOnClickListener { onSelectVolumeKeyMode(this) }
+            setOnClickListener { onOpenDeviceType() }
         }
         topBar.addView(deviceTypeBtn)
 
@@ -369,14 +352,18 @@ class PhoneRemotePanel(
             background = android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x35ffffff),
                 android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = dp(16).toFloat()
+                    cornerRadius = dp(13).toFloat()
                     setColor((UiTheme.accentText() and 0xffffff) or 0x24000000)
                 }, null)
-            layoutParams = LayoutParams(dp(46), ViewGroup.LayoutParams.MATCH_PARENT)
+            layoutParams = LayoutParams(dp(48), ViewGroup.LayoutParams.MATCH_PARENT)
             setOnClickListener { onOpenSettings() }
         })
         addView(topBar)
 
+        // Keep the same controls on narrow landscape displays.
+        val narrowLandscape = with(resources.configuration) {
+            maxOf(screenWidthDp, screenHeightDp) < 640 || fontScale > 1.2f
+        }
         // ========== 横屏极简顶部条（仅横屏键盘/手柄时显示） ==========
         landscapeTopBar = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -403,7 +390,7 @@ class PhoneRemotePanel(
         ).apply {
             compactButtonLabel = "鼠标键"
             visibility = View.GONE
-            layoutParams = LayoutParams(dp(116), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+            layoutParams = LayoutParams(dp(if (narrowLandscape) 64 else 116), ViewGroup.LayoutParams.MATCH_PARENT).apply {
                 marginEnd = dp(6)
             }
         }.also { landscapeTopBar.addView(it) }
@@ -428,7 +415,7 @@ class PhoneRemotePanel(
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
-            maxWidth = dp(96)
+            maxWidth = dp(if (narrowLandscape) 55 else 96)
             ellipsize = TextUtils.TruncateAt.END
         }
         landStatusPill.addView(landscapeStatusDot)
@@ -440,7 +427,7 @@ class PhoneRemotePanel(
             textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setPadding(dp(10), 0, dp(10), 0)
+            setPadding(dp(if (narrowLandscape) 6 else 10), 0, dp(if (narrowLandscape) 6 else 10), 0)
             layoutParams = LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -468,9 +455,9 @@ class PhoneRemotePanel(
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            minWidth = dp(86)
+            minWidth = dp(if (narrowLandscape) 60 else 86)
             background = pillDrawable(COLOR_SURFACE_VARIANT, dp(18))
-            setPadding(dp(16), 0, dp(16), 0)
+            setPadding(dp(if (narrowLandscape) 6 else 16), 0, dp(if (narrowLandscape) 6 else 16), 0)
             layoutParams = LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -486,7 +473,7 @@ class PhoneRemotePanel(
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             background = pillDrawable(COLOR_SURFACE_VARIANT, dp(18))
-            setPadding(dp(12), 0, dp(12), 0)
+            setPadding(dp(if (narrowLandscape) 6 else 12), 0, dp(if (narrowLandscape) 6 else 12), 0)
             layoutParams = LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -494,22 +481,6 @@ class PhoneRemotePanel(
             setOnClickListener { showQuickTextDialog() }
         }
         landscapeTopBar.addView(landscapeInputBtn)
-
-        landscapeVolumeBtn = TextView(context).apply {
-            text = "音量键"
-            contentDescription = "音量键功能"
-            setTextColor(COLOR_TEXT_PRIMARY)
-            textSize = 11.5f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            background = pillDrawable(COLOR_SURFACE_VARIANT, dp(18))
-            setPadding(dp(11), 0, dp(11), 0)
-            layoutParams = LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                marginEnd = dp(6)
-            }
-            setOnClickListener { onSelectVolumeKeyMode(this) }
-        }
-        landscapeTopBar.addView(landscapeVolumeBtn)
 
         landscapeTopBar.addView(TextView(context).apply {
             text = "✕ 竖屏"
@@ -522,7 +493,7 @@ class PhoneRemotePanel(
             } else {
                 pillDrawable(COLOR_CYAN, dp(18))
             }
-            setPadding(dp(12), 0, dp(12), 0)
+            setPadding(dp(if (narrowLandscape) 6 else 12), 0, dp(if (narrowLandscape) 6 else 12), 0)
             layoutParams = LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -531,40 +502,41 @@ class PhoneRemotePanel(
         })
         addView(landscapeTopBar)
 
-        // A thumb-reachable dock stays independent of the keyboard and game overlays.
+        // ========== 2. 顶部页签切换栏（内凹暗槽 + 浮起玻璃胶囊） ==========
         tabBar = LinearLayout(context).apply {
             orientation = HORIZONTAL
-            background = UiTheme.segmentedTrackDrawable(dp(22).toFloat())
+            background = UiTheme.segmentedTrackDrawable(dp(18).toFloat())
             setPadding(dp(3), dp(3), dp(3), dp(3))
             layoutParams = LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(64)
+                dp(44)
             ).apply {
                 topMargin = dp(7)
-                bottomMargin = dp(1)
+                bottomMargin = dp(7)
             }
         }
         val tabLabels = listOf("触控板", "键盘", "手柄", "遥控", "翻页笔", "自定义")
         tabLabels.forEachIndexed { idx, label ->
             val btn = TextView(context).apply {
                 text = label
-                textSize = 11f
+                textSize = 11.5f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 maxLines = 1
                 layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-                setAutoSizeTextTypeUniformWithConfiguration(9, 11, 1, TypedValue.COMPLEX_UNIT_SP)
-                includeFontPadding = false
-                compoundDrawablePadding = dp(4)
-                setCompoundDrawables(null, DeckIcon(tabOrder[idx], dp(21), COLOR_TEXT_SECONDARY), null, null)
-                contentDescription = label
+                setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, TypedValue.COMPLEX_UNIT_SP)
+                (layoutParams as LayoutParams).weight = if (label.length == 3) 1.2f else 1f
                 isFocusable = true
                 setOnClickListener { selectTab(tabOrder[idx]) }
+                if (tabOrder[idx] == 0) setOnLongClickListener {
+                    openGestureCard()
+                    true
+                }
             }
             tabButtons.add(btn)
             tabBar.addView(btn)
         }
-
+        addView(tabBar)
 
         // ========== 3. 内容容器 ==========
         val contentHost = FrameLayout(context).apply {
@@ -600,7 +572,6 @@ class PhoneRemotePanel(
         tabPages.addAll(listOf(touchpadPage, remotePage, presenterPage, keyboardPage, gamepadPage, macroPage))
         tabPages.forEach { contentHost.addView(it) }
         addView(contentHost)
-        addView(tabBar)
 
         selectTab(0)
     }
@@ -622,10 +593,18 @@ class PhoneRemotePanel(
             else -> "键鼠"
         }
         statusDot.background = circleDrawable(dotColor)
-        statusText.text = compactTitle
-        profileText.text = deviceTypeShortLabel + "  ›"
+        statusText.text = if (resources.configuration.smallestScreenWidthDp < 370) {
+            when (compactTitle) {
+                "点击授予蓝牙权限" -> "授权蓝牙"
+                "点击开启蓝牙" -> "开启蓝牙"
+                "经典 HID 启动失败 · 点击重试" -> "点击重试"
+                "蓝牙服务已停止 · 点击启动" -> "启动蓝牙"
+                else -> compactTitle
+            }
+        } else compactTitle
         statusText.contentDescription = title
-        deviceTypeBtn.text = selectedVolumeMode.shortLabel
+        deviceTypeBtn.text = shortType
+        deviceTypeBtn.contentDescription = "设备类型：$deviceTypeShortLabel"
         landscapeStatusDot.background = circleDrawable(dotColor)
         landscapeStatusText.text = compactTitle
         customGamepadView.setNativeMode(shortType == "手柄")
@@ -636,13 +615,11 @@ class PhoneRemotePanel(
     }
 
     fun updateVolumeKeyHint(mode: VolumeKeyMode) {
-        selectedVolumeMode = mode
-        volBindHintText.text = "手机音量键：${mode.label}（点击选择）"
-        deviceTypeBtn.text = mode.shortLabel
-        deviceTypeBtn.contentDescription = "音量键功能：" + mode.label
-        landscapeVolumeBtn.text = "音量键 · ${mode.shortLabel}"
+        volBindHintText.text = "音量键：${mode.shortLabel}"
+        volBindHintText.contentDescription = "手机音量键：${mode.label}，点击选择"
         presenterVolModeBtn?.let { btn ->
-            btn.text = "音量键 · ${mode.label}"
+            btn.text = "音量键 · ${if (mode == VolumeKeyMode.MOUSE_BUTTONS) mode.shortLabel else mode.label}"
+            btn.contentDescription = "音量键功能：${mode.label}"
             val isPpt = mode == VolumeKeyMode.PPT_SLIDES
             btn.background = if (isPpt) {
                 UiTheme.segmentedActiveDrawable(dp(14).toFloat())
@@ -678,15 +655,16 @@ class PhoneRemotePanel(
             pad.shortcutsEnabled = combo && shortcuts
             pad.precision = fine && combo
         }
-        gestureStrip.visibility = if (combo) View.VISIBLE else View.GONE
-        precisionButton.text = if (fine) "精细 · 开" else "精细"
-        precisionButton.setTextColor(if (fine) UiTheme.onAccentText() else COLOR_TEXT_PRIMARY)
-        precisionButton.background = UiTheme.pressablePillDrawable(
-            if (fine) UiTheme.accentPrimary() else UiTheme.buttonFillColor(), dp(14).toFloat()
-        )
     }
 
-    private fun openGestureCard() {
+    fun openGestureCard() {
+        val precision = CheckBox(context).apply {
+            text = "精细模式"
+            isChecked = fineMode
+            setTextColor(COLOR_TEXT_PRIMARY)
+            textSize = 14f
+            setOnCheckedChangeListener { _, enabled -> onGestureConfig(enabled, shortcutMode) }
+        }
         val toggle = CheckBox(context).apply {
             text = "启用捏合缩放和双指横滑"
             isChecked = shortcutMode
@@ -711,7 +689,24 @@ class PhoneRemotePanel(
                 }, LayoutParams(0, -1, 1.6f))
                 addView(line)
             }
-            addView(toggle, LayoutParams(-1, dp(48)))
+            addView(precision, LayoutParams(-1, dp(44)))
+            addView(toggle, LayoutParams(-1, dp(44)))
+            if (comboMode) {
+                addView(row(dp(40)).apply {
+                    addView(actionButton("‹  后退", UiTheme.buttonFillColor(), COLOR_TEXT_PRIMARY, 1f, dp(5), 13f) {
+                        onBrowserGesture(TrackpadGesture.Action.BACK)
+                    })
+                    addView(actionButton("前进  ›", UiTheme.buttonFillColor(), COLOR_TEXT_PRIMARY, 1f, 0, 13f) {
+                        onBrowserGesture(TrackpadGesture.Action.FORWARD)
+                    })
+                })
+            } else {
+                addView(TextView(context).apply {
+                    text = "切换到键鼠遥控后，这些设置才会生效。"
+                    setTextColor(COLOR_AMBER)
+                    textSize = 12f
+                })
+            }
             addView(TextView(context).apply {
                 text = "精细模式将触控速度降至 ¼，不改变体感速度。横滑和缩放使用 Windows 的 Alt + 方向键、Ctrl + 加减键，需当前程序支持。"
                 textSize = 12f
@@ -906,13 +901,10 @@ class PhoneRemotePanel(
         updateLandscapeAirClickVisibility()
         tabButtons.forEachIndexed { i, btn ->
             btn.isSelected = tabOrder[i] == index
-            (btn.compoundDrawables[1] as? DeckIcon)?.tint(
-                if (btn.isSelected) UiTheme.accentText() else COLOR_TEXT_SECONDARY
-            )
             if (btn.isSelected) {
                 if (previousTab != index) btn.animatePanelIn()
-                btn.background = UiTheme.pillDrawable((UiTheme.accentText() and 0xffffff) or 0x24000000, dp(18).toFloat())
-                btn.setTextColor(UiTheme.accentText())
+                btn.background = UiTheme.segmentedActiveDrawable(dp(15).toFloat())
+                btn.setTextColor(if (UiTheme.isGlassActive) UiTheme.accentText() else Color.parseColor("#001E2B"))
             } else {
                 btn.background = null
                 btn.setTextColor(COLOR_TEXT_SECONDARY)
@@ -937,21 +929,6 @@ class PhoneRemotePanel(
             )
         }
 
-        gestureStrip = row(dp(43)).apply {
-            val bg = UiTheme.buttonFillColor()
-            addView(actionButton("‹  后退", bg, COLOR_TEXT_PRIMARY, 1f, dp(5), 13f) {
-                onBrowserGesture(TrackpadGesture.Action.BACK)
-            })
-            addView(actionButton("前进  ›", bg, COLOR_TEXT_PRIMARY, 1f, dp(5), 13f) {
-                onBrowserGesture(TrackpadGesture.Action.FORWARD)
-            })
-            precisionButton = actionButton("精细", bg, COLOR_TEXT_PRIMARY, 1.08f, dp(5), 13f) {
-                onGestureConfig(!fineMode, shortcutMode)
-            }
-            addView(precisionButton)
-            addView(actionButton("手势", bg, UiTheme.accentText(), .88f, 0, 13f) { openGestureCard() })
-        }
-        root.addView(gestureStrip)
         val padFrame = FrameLayout(context).apply {
             background = null
             setPadding(0, 0, 0, 0)
@@ -966,7 +943,6 @@ class PhoneRemotePanel(
             ViewGroup.LayoutParams.MATCH_PARENT
         )
         padFrame.addView(touchpadView)
-        (padFrame.layoutParams as LayoutParams).topMargin = dp(6)
         touchpadView.contentDescription = "触控板，单指移动，双指滚动，长按拖拽"
         root.addView(padFrame)
 
@@ -988,11 +964,6 @@ class PhoneRemotePanel(
         }
 
         val leftHoldBtn = TextView(context).apply {
-            text = "左键"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(COLOR_TEXT_PRIMARY)
-            gravity = Gravity.CENTER
             contentDescription = "左键，按住可拖拽"
             background = null
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.35f)
@@ -1055,11 +1026,7 @@ class PhoneRemotePanel(
         })
 
         val rightOnlyBtn = TextView(context).apply {
-            text = "右键"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(COLOR_TEXT_PRIMARY)
-            gravity = Gravity.CENTER
+            contentDescription = "右键"
             background = null
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.35f)
             setOnTouchListener { v, event ->
@@ -1427,9 +1394,6 @@ class PhoneRemotePanel(
         }.also { header.addView(it) }
         root.addView(header)
 
-        root.addView(PresentationTimerView(context, false, presentationClock, onDoubleTapCue),
-            LayoutParams(-1, dp(68)).apply { topMargin = dp(10) })
-
         val pageZone = LinearLayout(context).apply {
             orientation = VERTICAL
             layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -1501,6 +1465,8 @@ class PhoneRemotePanel(
             onSendKey(0x09, HidKeyMapper.MOD_ALT)
         })
         root.addView(screenRow)
+        root.addView(PresentationTimerView(context, false, presentationClock, onDoubleTapCue),
+            LayoutParams(-1, dp(68)).apply { topMargin = dp(10) })
         return scroll
     }
 
@@ -1838,7 +1804,11 @@ class PhoneRemotePanel(
             setPadding(0, dp(8), 0, 0)
             layoutParams = LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp((resources.configuration.screenHeightDp * 0.335f).toInt().coerceIn(215, 308))
+                dp(with(resources.configuration) {
+                    // Reserve the upper trackpad even on a 320 × 568 dp phone.
+                    val height = maxOf(screenWidthDp, screenHeightDp)
+                    (height * 0.335f).toInt().coerceIn(174, 308)
+                })
             )
         }
         kbdCard.addView(mobileBoard)

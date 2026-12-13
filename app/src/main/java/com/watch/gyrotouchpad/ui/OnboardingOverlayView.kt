@@ -14,7 +14,6 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import com.watch.gyrotouchpad.model.TouchpadSettings
-import com.watch.gyrotouchpad.model.VolumeKeyMode
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -34,8 +33,7 @@ class OnboardingOverlayView(
     private data class GuideStep(
         val title: String,
         val body: String,
-        val showSensitivityPanel: Boolean = false,
-        val showVolumePanel: Boolean = false
+        val showSensitivityPanel: Boolean = false
     )
 
     private val density = resources.displayMetrics.density
@@ -44,32 +42,27 @@ class OnboardingOverlayView(
     private var suppressSliderEvents = false
     private var connection: HidConnectionState = HidConnectionState.Initializing
     private val scroll = ScrollView(context)
-    private val steps = buildList {
-        add(GuideStep(
+    private val steps = listOf(
+        GuideStep(
             "连接你的电脑",
             "打开电脑蓝牙，在设备列表中点选电脑。首次连接时，请在两端确认配对。"
-        ))
-        add(if (isWatch) GuideStep(
+        ),
+        if (isWatch) GuideStep(
             "抬腕移动光标",
             "进入全屏触控板，轻转手腕控制方向。\n\n轻点选中，双击打开。长按后移动手腕可拖拽，原地长按再松手是右键。"
         ) else GuideStep(
             "用手指或体感移动",
             "单指移动，轻点选中，双击打开。双指轻点是右键，上下滑滚动，左右滑切页，捏合可缩放。\n\n点顶部「体感」可开关空中鼠标。输入文字时默认暂停体感。"
-        ))
-        if (!isWatch) add(GuideStep(
-            "选择音量键功能",
-            "为手机侧边音量键选择操作。随时可从顶部「音量键」按钮修改。",
-            showVolumePanel = true
-        ))
-        add(GuideStep("选择手感", "选一档作为起点，也可以单独微调。", showSensitivityPanel = true))
-        add(if (isWatch) GuideStep(
+        ),
+        GuideStep("选择手感", "选一档作为起点，也可以单独微调。", showSensitivityPanel = true),
+        if (isWatch) GuideStep(
             "准备就绪",
             "主页可进入快捷遥控或全屏触控板。需要换电脑时，打开蓝牙设备列表。"
         ) else GuideStep(
             "试试键盘和手柄",
             "横屏键盘可拖动分隔条调节触控板大小。\n\n手柄页点布局名切换预设。全屏时滑动空白处调整视角，长按「返回」就能编辑按键。"
-        ))
-    }
+        )
+    )
 
     private var currentStep = 0
 
@@ -80,8 +73,6 @@ class OnboardingOverlayView(
 
     // 个性化灵敏度设置区
     private val sensitivityContainer: LinearLayout
-    private val volumeModeContainer: LinearLayout
-    private val volumeModeButtons = mutableMapOf<VolumeKeyMode, TextView>()
     private val presetBtns = mutableListOf<Triple<String, TextView, Triple<Float, Float, Float>>>()
     private val gyroSensValueText: TextView
     private val gyroSensSeekBar: SeekBar
@@ -217,44 +208,6 @@ class OnboardingOverlayView(
             }
         }
         card.addView(bodyText)
-
-        volumeModeContainer = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            background = UiTheme.pillDrawable(UiTheme.cardFillColor(), dp(14f).toFloat())
-            setPadding(dp(8f), dp(8f), dp(8f), dp(8f))
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) }
-        }
-        val volumeModes = VolumeKeyMode.entries
-        volumeModes.chunked(2).forEach { pair ->
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(-1, dp(42f)).apply {
-                    if (volumeModeContainer.childCount > 0) topMargin = dp(6f)
-                }
-            }
-            pair.forEachIndexed { i, mode ->
-                val btn = TextView(context).apply {
-                    text = mode.label
-                    gravity = Gravity.CENTER
-                    textSize = if (isWatch) 10f else 12f
-                    typeface = Typeface.DEFAULT_BOLD
-                    background = UiTheme.pressablePillDrawable(UiTheme.buttonFillColor(), dp(10f).toFloat())
-                    setTextColor(Color.parseColor("#CBD5E1"))
-                    layoutParams = LinearLayout.LayoutParams(0, -1, 1f).apply {
-                        if (i == 0) marginEnd = dp(5f) else marginStart = dp(5f)
-                    }
-                    setOnClickListener {
-                        applySettingsChange(workingSettings.copy(volumeKeyMode = mode))
-                        syncVolumeChoices()
-                    }
-                }
-                volumeModeButtons[mode] = btn
-                row.addView(btn)
-            }
-            volumeModeContainer.addView(row)
-        }
-        card.addView(volumeModeContainer)
 
         // ========== 个性化灵敏度设置面板 ==========
         sensitivityContainer = LinearLayout(context).apply {
@@ -492,16 +445,6 @@ class OnboardingOverlayView(
         renderStep()
     }
 
-    private fun syncVolumeChoices() {
-        volumeModeButtons.forEach { (mode, button) ->
-            val selected = mode == workingSettings.volumeKeyMode
-            button.background = UiTheme.pressablePillDrawable(
-                if (selected) UiTheme.accentPrimary() else UiTheme.buttonFillColor(), dp(10f).toFloat()
-            )
-            button.setTextColor(if (selected) UiTheme.onAccentText() else Color.parseColor("#CBD5E1"))
-        }
-    }
-
     private fun applySettingsChange(updated: TouchpadSettings) {
         syncSettings(updated)
         onSettingsUpdated(updated)
@@ -510,7 +453,7 @@ class OnboardingOverlayView(
     private fun renderStep() {
         val step = steps[currentStep]
         val accent = UiTheme.accentPrimary()
-        stepBadgeText.text = "miaokongjianshu   ${currentStep + 1} / ${steps.size}"
+        stepBadgeText.text = "${context.getString(com.watch.gyrotouchpad.R.string.app_name)}   ${currentStep + 1} / ${steps.size}"
         updateConnection(connection)
         scroll.post { scroll.scrollTo(0, 0) }
         if (isAttachedToWindow) {
@@ -521,8 +464,6 @@ class OnboardingOverlayView(
         bodyText.text = step.body
 
         sensitivityContainer.visibility = if (step.showSensitivityPanel) View.VISIBLE else View.GONE
-        volumeModeContainer.visibility = if (step.showVolumePanel) View.VISIBLE else View.GONE
-        syncVolumeChoices()
 
         dotsRow.removeAllViews()
         for (i in steps.indices) {

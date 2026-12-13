@@ -14,8 +14,8 @@ android {
         applicationId = "com.watch.gyrotouchpad"
         minSdk = 28
         targetSdk = 35
-        versionCode = 55
-        versionName = "4.13.1"
+        versionCode = 56
+        versionName = "4.13.2"
     }
 
     buildFeatures {
@@ -28,13 +28,13 @@ android {
         create("watch") {
             dimension = "device"
             applicationId = "com.watch.gyrotouchpad"
-            resValue("string", "app_name", "miaokongjianshu")
+            resValue("string", "app_name", "妙控键鼠")
             buildConfigField("Boolean", "IS_WATCH_FLAVOR", "true")
         }
         create("phone") {
             dimension = "device"
             applicationId = "com.phone.gyrotouchpad"
-            resValue("string", "app_name", "miaokongjianshu")
+            resValue("string", "app_name", "妙控键鼠")
             buildConfigField("Boolean", "IS_WATCH_FLAVOR", "false")
         }
     }
