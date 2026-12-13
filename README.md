@@ -6,14 +6,14 @@
 
 ## 选择安装包
 
-| 设备 | 4.13.0 安装包 | 适合的场景 |
+| 设备 | 4.13.1 安装包 | 适合的场景 |
 | --- | --- | --- |
-| Android 手机 | [miaokongjianshu-phone](https://github.com/my832/miaokongjianshu/releases/download/v4.13.0/miaokongjianshu-phone-v4.13.0.apk) | 触控板、完整键盘、游戏手柄、演示和自定义快捷键 |
-| 兼容的 Android / Wear OS 手表 | [miaokongjianshu-watch](https://github.com/my832/miaokongjianshu/releases/download/v4.13.0/miaokongjianshu-watch-v4.13.0.apk) | 抬腕移动光标、轻点选中、演示翻页和媒体控制 |
+| Android 手机 | [miaokongjianshu-phone](https://github.com/my832/miaokongjianshu/releases/download/v4.13.1/miaokongjianshu-phone-v4.13.1.apk) | 触控板、完整键盘、游戏手柄、演示和自定义快捷键 |
+| 兼容的 Android / Wear OS 手表 | [miaokongjianshu-watch](https://github.com/my832/miaokongjianshu/releases/download/v4.13.1/miaokongjianshu-watch-v4.13.1.apk) | 抬腕移动光标、轻点选中、演示翻页和媒体控制 |
 
 需要 Android 9 或以上版本、陀螺仪和支持经典蓝牙 HID Device 的系统。电脑端使用系统蓝牙配对，无需额外安装接收程序。部分厂商会限制 HID 功能，系统版本达到要求仍可能无法连接。
 
-## 4.13.0 操作指南
+## 操作指南
 
 ### 常用手势
 
@@ -33,7 +33,6 @@
 ### 演示与媒体
 
 手机进入「翻页笔」，手表进入「演示与媒体」。点击「计时」开始，点时间区域可选择 3 至 60 分钟内的预设目标；支持暂停、继续与重置。到时会在计时界面提示，振动取决于设备和当前反馈设置。计时在设备本地进行，不会读取电脑上的 PPT 状态，退出应用进程后不保留。
-
 
 ### 触控板
 
@@ -76,10 +75,10 @@
 .\gradlew.bat assemblePhoneDebug assembleWatchDebug
 ~~~
 
-如需构建启用压缩的 Release 变体，可使用：
+发行版使用压缩构建。下面的命令会同时生成两端 APK，并核对成品中的位图是否与项目里的五种密度启动图标逐像素一致；若混入额外位图或 assets 文件，检查会失败。
 
 ~~~powershell
-.\gradlew.bat assemblePhoneRelease assembleWatchRelease
+.\gradlew.bat verifyReleaseContents
 ~~~
 
 两个构建变体共用 app/src/main。产物分别位于 app/build/outputs/apk/phone/debug 和 app/build/outputs/apk/watch/debug。Release 产物位于相应设备目录下的 release 文件夹。为了兼容原有安装，本工程沿用已有 Gradle 签名配置（本机 Android 调试签名），仓库不包含签名文件。自行构建时签名一般与发行包不同，覆盖安装前请确认包名和签名都一致。
