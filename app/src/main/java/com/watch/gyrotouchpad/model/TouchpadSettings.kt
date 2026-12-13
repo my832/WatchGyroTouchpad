@@ -39,10 +39,11 @@ data class BtHistoryEntry(
     val lastConnectedMs: Long
 )
 
-enum class VolumeKeyMode(val label: String) {
-    OFF("系统默认"),
-    PC_VOLUME("控电脑音量"),
-    PPT_SLIDES("PPT 翻页")
+enum class VolumeKeyMode(val label: String, val shortLabel: String) {
+    OFF("系统默认", "系统"),
+    PC_VOLUME("控制电脑音量", "音量"),
+    PPT_SLIDES("PPT 翻页", "PPT"),
+    MOUSE_BUTTONS("音量加左键 · 音量减右键", "鼠标")
 }
 
 enum class UiStyle(

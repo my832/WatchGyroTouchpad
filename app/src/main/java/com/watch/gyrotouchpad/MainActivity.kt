@@ -40,6 +40,7 @@ import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
@@ -356,20 +357,33 @@ class MainActivity : Activity() {
         if (settings.volumeKeyMode != VolumeKeyMode.OFF && currentFocus !is EditText) {
             when (keyCode) {
                 KeyEvent.KEYCODE_VOLUME_UP -> {
-                    val vk = if (settings.volumeKeyMode == VolumeKeyMode.PPT_SLIDES) 0x21 else 0xAF
-                    dispatchKeyTap(vk, 0)
+                    if (event?.repeatCount == 0 && settings.volumeKeyMode == VolumeKeyMode.MOUSE_BUTTONS) dispatchLeftClick()
+                    else if (event?.repeatCount == 0) {
+                        val vk = if (settings.volumeKeyMode == VolumeKeyMode.PPT_SLIDES) 0x21 else 0xAF
+                        dispatchKeyTap(vk, 0)
+                    }
                     triggerFeedback(isLong = false)
                     return true
                 }
                 KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                    val vk = if (settings.volumeKeyMode == VolumeKeyMode.PPT_SLIDES) 0x22 else 0xAE
-                    dispatchKeyTap(vk, 0)
+                    if (event?.repeatCount == 0 && settings.volumeKeyMode == VolumeKeyMode.MOUSE_BUTTONS) dispatchRightClick()
+                    else if (event?.repeatCount == 0) {
+                        val vk = if (settings.volumeKeyMode == VolumeKeyMode.PPT_SLIDES) 0x22 else 0xAE
+                        dispatchKeyTap(vk, 0)
+                    }
                     triggerFeedback(isLong = false)
                     return true
                 }
             }
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (settings.volumeKeyMode != VolumeKeyMode.OFF && currentFocus !is EditText &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+        ) return true
+        return super.onKeyUp(keyCode, event)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -632,13 +646,7 @@ class MainActivity : Activity() {
                     if (sent) triggerFeedback(isLong = false)
                 }
             },
-            onCycleVolumeKeyMode = {
-                val modes = VolumeKeyMode.entries
-                val next = modes[(settings.volumeKeyMode.ordinal + 1) % modes.size]
-                updateSettings(settings.copy(volumeKeyMode = next))
-                syncSettingsToUi()
-                triggerFeedback(isLong = false)
-            },
+            onSelectVolumeKeyMode = { anchor -> showVolumeKeyModePopup(anchor) },
             onSaveMacro = { macro: CustomMacro ->
                 val list = macroRepository.upsert(macro)
                 phoneRemotePanel?.updateMacros(list)
@@ -652,6 +660,21 @@ class MainActivity : Activity() {
         phoneRemotePanel = panel
         panel.pauseGyroWhileTyping = settings.pauseGyroWhileTyping
         return panel
+    }
+
+    private fun showVolumeKeyModePopup(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        VolumeKeyMode.entries.forEachIndexed { index, mode ->
+            popup.menu.add(0, index, index, mode.label + if (mode == settings.volumeKeyMode) "  ✓" else "")
+        }
+        popup.setOnMenuItemClickListener { item ->
+            val mode = VolumeKeyMode.entries.getOrNull(item.itemId) ?: return@setOnMenuItemClickListener false
+            updateSettings(settings.copy(volumeKeyMode = mode))
+            syncSettingsToUi()
+            triggerFeedback(isLong = false)
+            true
+        }
+        popup.show()
     }
 
     private fun handleStatusClick() {
@@ -2423,12 +2446,7 @@ class MainActivity : Activity() {
                 typeface = Typeface.DEFAULT_BOLD
                 background = pillDrawable(COLOR_SURFACE_VARIANT, dp(12))
                 setPadding(dp(10), dp(5), dp(10), dp(5))
-                setOnClickListener {
-                    val modes = VolumeKeyMode.entries
-                    val next = modes[(settings.volumeKeyMode.ordinal + 1) % modes.size]
-                    updateSettings(settings.copy(volumeKeyMode = next))
-                    syncSettingsToUi()
-                }
+                setOnClickListener { showVolumeKeyModePopup(it) }
             }
             volRow.addView(volumeKeyModeBtn)
             sec.addView(volRow)
@@ -2603,7 +2621,7 @@ class MainActivity : Activity() {
 
         vibrationBtn.text = settings.vibrationLevel.label
         keySoundSwitch.isChecked = settings.keySoundEnabled
-        volumeKeyModeBtn.text = settings.volumeKeyMode.label
+        volumeKeyModeBtn.text = "选择功能 · ${settings.volumeKeyMode.label}"
 
         invertXSwitch.isChecked = settings.invertX
         invertYSwitch.isChecked = settings.invertY

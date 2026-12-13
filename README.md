@@ -1,15 +1,15 @@
-# 妙控键鼠
+# miaokongjianshu
 
 **用 Android 手机或手表控制电脑。** 手指滑动就能移动光标，横过手机可以用完整键盘，也能把常用游戏操作排到两只拇指够得着的位置。
 
-[下载最新版](https://github.com/my832/WatchGyroTouchpad/releases/latest) · [查看版本记录](https://github.com/my832/WatchGyroTouchpad/releases)
+[下载最新版](https://github.com/my832/miaokongjianshu/releases/latest) · [查看版本记录](https://github.com/my832/miaokongjianshu/releases)
 
 ## 选择安装包
 
-| 设备 | 4.12.1 安装包 | 适合的场景 |
+| 设备 | 4.12.2 安装包 | 适合的场景 |
 | --- | --- | --- |
-| Android 手机 | [PhoneGyroTouchpad](https://github.com/my832/WatchGyroTouchpad/releases/download/v4.12.1/PhoneGyroTouchpad-v4.12.1.apk) | 触控板、完整键盘、游戏手柄、演示和自定义快捷键 |
-| 兼容的 Android / Wear OS 手表 | [WatchGyroTouchpad](https://github.com/my832/WatchGyroTouchpad/releases/download/v4.12.1/WatchGyroTouchpad-v4.12.1.apk) | 抬腕移动光标、轻点选中、演示翻页和媒体控制 |
+| Android 手机 | [miaokongjianshu-phone](https://github.com/my832/miaokongjianshu/releases/download/v4.12.2/miaokongjianshu-phone-v4.12.2.apk) | 触控板、完整键盘、游戏手柄、演示和自定义快捷键 |
+| 兼容的 Android / Wear OS 手表 | [miaokongjianshu-watch](https://github.com/my832/miaokongjianshu/releases/download/v4.12.2/miaokongjianshu-watch-v4.12.2.apk) | 抬腕移动光标、轻点选中、演示翻页和媒体控制 |
 
 需要 Android 9 或以上版本、陀螺仪和支持经典蓝牙 HID Device 的系统。电脑端使用系统蓝牙配对，无需额外安装接收程序。部分厂商会限制 HID 功能，系统版本达到要求仍可能无法连接。
 
@@ -38,7 +38,7 @@
 ## 第一次连接
 
 1. 在电脑上打开蓝牙设置，让电脑处于可发现状态。
-2. 打开妙控键鼠，允许附近设备权限。已配对的电脑可直接点选，首次使用可扫描或选择「可被发现」从电脑发起配对。
+2. 打开 miaokongjianshu，允许附近设备权限。已配对的电脑可直接点选，首次使用可扫描或选择「可被发现」从电脑发起配对。
 3. 在两端确认配对，等应用显示已连接，再滑动触控板。
 
 连接中可点「取消」。若连接失败，先确认电脑已唤醒并关闭其他占用蓝牙键鼠服务的应用，再点「重试」。已建立的连接意外断开后会尝试一次回连。

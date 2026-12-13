@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "WatchGyroTouchpad"
+rootProject.name = "miaokongjianshu"
 include(":app")

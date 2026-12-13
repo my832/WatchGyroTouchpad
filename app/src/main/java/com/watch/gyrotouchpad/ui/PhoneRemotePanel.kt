@@ -71,7 +71,7 @@ class PhoneRemotePanel(
     private val onGamepadAxis: (axisX: Int, axisY: Int) -> Unit,
     private val onGamepadButton: (buttonBit: Int, down: Boolean) -> Unit,
     private val onSendText: (String) -> Boolean,
-    private val onCycleVolumeKeyMode: () -> Unit,
+    private val onSelectVolumeKeyMode: (View) -> Unit,
     private val onSaveMacro: (CustomMacro) -> Unit,
     private val onDeleteMacro: (String) -> Unit
 ) : LinearLayout(context) {
@@ -96,6 +96,7 @@ class PhoneRemotePanel(
     private var landscapeAirClickPad: TouchpadView? = null
     private val landscapeTouchpadBtn: TextView
     private val landscapeInputBtn: TextView
+    private lateinit var landscapeVolumeBtn: TextView
 
     private val volBindHintText: TextView
 
@@ -162,6 +163,7 @@ class PhoneRemotePanel(
 
     var pauseGyroWhileTyping = true
     private var textEntryActive = false
+    private var selectedVolumeMode: VolumeKeyMode = VolumeKeyMode.PC_VOLUME
 
     val shouldTrackGyroNow: Boolean
         get() = if (textEntryActive && pauseGyroWhileTyping) false else when (activeTab) {
@@ -315,7 +317,8 @@ class PhoneRemotePanel(
         topBar.addView(gyroToggleBtn)
 
         deviceTypeBtn = TextView(context).apply {
-            text = "键鼠"
+            text = "音量键"
+            contentDescription = "选择音量键功能"
             setTextColor(COLOR_TEXT_PRIMARY)
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
@@ -327,7 +330,7 @@ class PhoneRemotePanel(
                 dp(48),
                 ViewGroup.LayoutParams.MATCH_PARENT
             ).apply { marginEnd = dp(5) }
-            setOnClickListener { onOpenDeviceType() }
+            setOnClickListener { onSelectVolumeKeyMode(this) }
         }
         topBar.addView(deviceTypeBtn)
 
@@ -464,6 +467,22 @@ class PhoneRemotePanel(
         }
         landscapeTopBar.addView(landscapeInputBtn)
 
+        landscapeVolumeBtn = TextView(context).apply {
+            text = "音量键"
+            contentDescription = "音量键功能"
+            setTextColor(COLOR_TEXT_PRIMARY)
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = pillDrawable(COLOR_SURFACE_VARIANT, dp(18))
+            setPadding(dp(11), 0, dp(11), 0)
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener { onSelectVolumeKeyMode(this) }
+        }
+        landscapeTopBar.addView(landscapeVolumeBtn)
+
         landscapeTopBar.addView(TextView(context).apply {
             text = "✕ 竖屏"
             setTextColor(if (UiTheme.isGlassActive) COLOR_TEXT_PRIMARY else Color.parseColor("#001E2B"))
@@ -571,7 +590,7 @@ class PhoneRemotePanel(
         }
         statusDot.background = circleDrawable(dotColor)
         statusText.text = compactTitle
-        deviceTypeBtn.text = shortType
+        deviceTypeBtn.text = "音量键 · ${selectedVolumeMode.shortLabel}"
         landscapeStatusDot.background = circleDrawable(dotColor)
         landscapeStatusText.text = compactTitle
         customGamepadView.setNativeMode(shortType == "手柄")
@@ -582,7 +601,10 @@ class PhoneRemotePanel(
     }
 
     fun updateVolumeKeyHint(mode: VolumeKeyMode) {
-        volBindHintText.text = "手机音量键：${mode.label}（点击切换）"
+        selectedVolumeMode = mode
+        volBindHintText.text = "手机音量键：${mode.label}（点击选择）"
+        deviceTypeBtn.text = "音量键 · ${mode.shortLabel}"
+        landscapeVolumeBtn.text = "音量键 · ${mode.shortLabel}"
         presenterVolModeBtn?.let { btn ->
             btn.text = "音量键 · ${mode.label}"
             val isPpt = mode == VolumeKeyMode.PPT_SLIDES
@@ -1190,7 +1212,7 @@ class PhoneRemotePanel(
             background = pillDrawable(COLOR_SURFACE_VARIANT, dp(10))
             setPadding(dp(6), 0, dp(6), 0)
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.45f)
-            setOnClickListener { onCycleVolumeKeyMode() }
+            setOnClickListener { onSelectVolumeKeyMode(this) }
         }
         subSwitchRow.addView(btnNumTab)
         subSwitchRow.addView(btnPptTab)
@@ -1275,7 +1297,7 @@ class PhoneRemotePanel(
             textSize = 12f
             setPadding(dp(10), 0, dp(10), 0)
             layoutParams = LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            setOnClickListener { onCycleVolumeKeyMode() }
+            setOnClickListener { onSelectVolumeKeyMode(this) }
         }.also { header.addView(it) }
         root.addView(header)
 
