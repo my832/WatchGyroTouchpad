@@ -43,31 +43,3 @@ internal class KeyboardGridMetrics(density: Float) {
         return if (rowWidth >= minGrid && loss in 1..(rowWidth / 14 - minEnd)) loss else 0
     }
 }
-
-/**
- * Transfer weight only within each letter row. The arrow column, physical key
- * gaps, visible height, and everything outside these three bands stay fixed.
- * Each row donates exactly 0.10 units per letter. With a narrow split pane,
- * ease the change out rather than collapsing punctuation and the right edge.
- */
-internal enum class LetterBand(
-    val letters: Int,
-    val units: Float,
-    private val first: Float,
-    private val punctuation: Float,
-    private val last: Float
-) {
-    QWERTY(10, 15f, .37f, .17f, .29f),
-    HOME(9, 15f, .28f, .15f, .32f),
-    LOWER(7, 12.25f, .25f, .15f, .15f);
-
-    fun expansion(keyAreaDp: Float): Float =
-        ((keyAreaDp / units - 18.5f) / 8.5f).coerceIn(0f, 1f)
-
-    fun delta(index: Int): Float = when (index) {
-        0 -> -first
-        in 1..letters -> .10f
-        letters + 3 -> -last
-        else -> -punctuation
-    }
-}

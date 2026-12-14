@@ -2075,7 +2075,7 @@ class PhoneRemotePanel(
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
         }
 
-        fun landRow(weight: Float, topMarginPx: Int = keyGapPx, band: LetterBand? = null): LinearLayout = KeyboardGridRow(context, band).apply {
+        fun landRow(weight: Float, topMarginPx: Int = keyGapPx): LinearLayout = KeyboardGridRow(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, weight).apply {
@@ -2173,7 +2173,7 @@ class PhoneRemotePanel(
         board.addView(r2)
 
         // Row 3: Tab, Q..P, {/[, }/], |/\
-        val r3 = landRow(1.1f, band = LetterBand.QWERTY)
+        val r3 = landRow(1.1f)
         val r3Keys = mutableListOf(Triple("Tab", 0x09, 1.65f))
         for (ch in listOf("Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P")) {
             r3Keys.add(Triple(ch, ch[0].code, 1f))
@@ -2185,7 +2185,7 @@ class PhoneRemotePanel(
         board.addView(r3)
 
         // Row 4: Caps, A..L, :/;, "/', ↵ 回车
-        val r4 = landRow(1.1f, band = LetterBand.HOME)
+        val r4 = landRow(1.1f)
         val r4Keys = mutableListOf(Triple("Caps", 0x14, 1.95f))
         for (ch in listOf("A", "S", "D", "F", "G", "H", "J", "K", "L")) {
             r4Keys.add(Triple(ch, ch[0].code, 1f))
@@ -2213,7 +2213,7 @@ class PhoneRemotePanel(
 
         // Row 5 & Row 6 左右 12.25 : 2.75 精确分栏，确保 ▲ 与 ▼ 像素级垂直对齐
         val r5 = landRow(1.1f)
-        val r5Left = KeyboardGridRow(context, LetterBand.LOWER).apply {
+        val r5Left = KeyboardGridRow(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 12.25f).apply {

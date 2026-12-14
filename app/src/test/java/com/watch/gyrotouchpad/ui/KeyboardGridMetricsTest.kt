@@ -6,27 +6,6 @@ import org.junit.Test
 class KeyboardGridMetricsTest {
     private val grid = KeyboardGridMetrics(356 / 160f)
 
-    @Test fun letterRowsOnlyTradeSpaceWithinTheirOwnBounds() {
-        assertEquals(26, LetterBand.values().sumOf { it.letters })
-        for (band in LetterBand.values()) {
-            val offsets = (0 until band.letters + 4).map(band::delta)
-            assertEquals(0f, offsets.sum(), .0001f)
-            assertEquals(band.letters, offsets.count { it == .10f })
-            assertEquals(4, offsets.count { it < 0f })
-            assertEquals(1f, band.expansion(28f * band.units), .0001f)
-        }
-    }
-
-    @Test fun narrowSplitKeepsItsPunctuationLegible() {
-        for (band in LetterBand.values()) {
-            assertEquals(0f, band.expansion(18f * band.units), .0001f)
-            for (width in 19..55) {
-                val factor = band.expansion(width * band.units)
-                assertEquals(true, width * (1f + factor * band.delta(band.letters + 1)) >= 18.5f)
-            }
-        }
-    }
-
     @Test fun referenceWidthRecoveredByFirstKeyOnly() {
         assertEquals(2010, grid.referenceEnd(2048, 0f))
         assertEquals(56, grid.leadingGain(57, 2010 - 57))
