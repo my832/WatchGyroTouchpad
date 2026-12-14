@@ -1,0 +1,32 @@
+package com.watch.gyrotouchpad.ui
+
+import kotlin.math.roundToInt
+
+/** Original keyboard coordinates, independent of the current rail, split pane and camera. */
+internal class KeyboardGridMetrics(density: Float) {
+    private fun px(dp: Int) = (dp * scale).roundToInt()
+    private val scale = density
+    // Round each original layout dimension separately, as Android does.
+    private val shellEnd = px(6) + px(32) + px(3)
+    private val rightPadding = px(14)
+    private val divider = px(20) + 2 * px(2)
+    private val boardEnd = px(3)
+    private val first = shellEnd + px(10)
+    private val minGrid = px(400)
+    private val minEnd = px(22)
+
+    fun referenceEnd(window: Int, splitWeight: Float): Int {
+        if (splitWeight <= 0f) return window - rightPadding - boardEnd
+        val available = window - shellEnd - rightPadding - divider
+        return shellEnd + (available / (1f + splitWeight)).toInt() - boardEnd
+    }
+
+    // Keep very narrow split keyboards usable instead of sacrificing the F10/F11 legends.
+    fun leadingGain(rowLeft: Int, rowWidth: Int): Int =
+        if (rowWidth < minGrid) 0 else (first - rowLeft).coerceIn(0, rowWidth / 20)
+
+    fun trailingLoss(rowRight: Int, rowWidth: Int, referenceEnd: Int): Int {
+        val loss = referenceEnd - rowRight
+        return if (rowWidth >= minGrid && loss in 1..(rowWidth / 14 - minEnd)) loss else 0
+    }
+}

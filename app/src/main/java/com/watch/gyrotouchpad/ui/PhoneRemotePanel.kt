@@ -148,19 +148,26 @@ class PhoneRemotePanel(
 
     private lateinit var landscapeBoard: LinearLayout
 
-    /** Each direct child spans the full column. Only remeasure the rows crossing a real cutout. */
+    private val keyboardGrid = KeyboardGridMetrics(density)
+
+    /** Restore the reference key grid without moving the current wheel, toolbar or touchpad. */
     private inner class LandscapeColumn(context: Context) : LinearLayout(context) {
         private val origin = IntArray(2)
         private val gap = dp(LandscapeEdge.KEY_GAP_DP)
 
         override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
             super.onLayout(changed, left, top, right, bottom)
-            if (leftEdge.holes.isEmpty() && rightEdge.holes.isEmpty()) return
+            val isBoard = this === landscapeBoard
+            if (!isBoard && leftEdge.holes.isEmpty() && rightEdge.holes.isEmpty()) return
             getLocationInWindow(origin)
             // Mini-pad slide-in translates its drawing, not its final hit targets.
             val x = origin[0] - translationX.roundToInt()
             val fromLeft = x + paddingLeft
             val fromRight = rootView.width - x - width + paddingRight
+            val padWeight = if (isBoard && isLandscapeTouchpadOpen) {
+                (landscapeTouchpadContainer.layoutParams as LayoutParams).weight
+            } else 0f
+            val referenceEnd = keyboardGrid.referenceEnd(rootView.width, padWeight)
             for (i in 0 until childCount) {
                 val row = getChildAt(i)
                 if (row.visibility == GONE || row.height <= 0) continue
@@ -168,7 +175,12 @@ class PhoneRemotePanel(
                 val y1 = origin[1] + row.bottom
                 val l = paddingLeft + leftEdge.clearance(y0, y1, fromLeft, gap)
                 val r = width - paddingRight - rightEdge.clearance(y0, y1, fromRight, gap)
-                if (l >= r || (row.left == l && row.right == r)) continue
+                if (l >= r) continue
+                val adjusted = row is KeyboardGridRow && row.setEdgeWidths(
+                    keyboardGrid.leadingGain(x + l, r - l),
+                    keyboardGrid.trailingLoss(x + r, r - l, referenceEnd)
+                )
+                if (!adjusted && row.left == l && row.right == r) continue
                 row.measure(
                     MeasureSpec.makeMeasureSpec(r - l, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(row.height, MeasureSpec.EXACTLY)
@@ -1960,9 +1972,10 @@ class PhoneRemotePanel(
             layoutParams = LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(with(resources.configuration) {
-                    // Reserve the upper trackpad even on a 320 × 568 dp phone.
+                    // Reuse the reference 215dp minimum; keep a usable trackpad on shorter windows.
                     val height = maxOf(screenWidthDp, screenHeightDp)
-                    (height * 0.335f).toInt().coerceIn(174, 308)
+                    val minimum = (height - 306).coerceIn(174, 215)
+                    (height * 0.335f).toInt().coerceIn(minimum, 308)
                 })
             )
         }
@@ -2011,7 +2024,7 @@ class PhoneRemotePanel(
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
         }
 
-        fun landRow(weight: Float, topMarginPx: Int = keyGapPx): LinearLayout = LinearLayout(context).apply {
+        fun landRow(weight: Float, topMarginPx: Int = keyGapPx): LinearLayout = KeyboardGridRow(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, weight).apply {
@@ -2155,7 +2168,7 @@ class PhoneRemotePanel(
 
         // Row 5 & Row 6 左右 12.25 : 2.75 精确分栏，确保 ▲ 与 ▼ 像素级垂直对齐
         val r5 = landRow(1.1f)
-        val r5Left = LinearLayout(context).apply {
+        val r5Left = KeyboardGridRow(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 12.25f).apply {
@@ -2173,7 +2186,7 @@ class PhoneRemotePanel(
         addKeys(r5Left, r5LeftKeys)
         r5.addView(r5Left)
 
-        val r5Right = LinearLayout(context).apply {
+        val r5Right = KeyboardGridRow(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 2.75f)
@@ -2184,7 +2197,7 @@ class PhoneRemotePanel(
         board.addView(r5)
 
         val r6 = landRow(1.03f)
-        val r6Left = LinearLayout(context).apply {
+        val r6Left = KeyboardGridRow(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 12.25f).apply {
@@ -2199,7 +2212,7 @@ class PhoneRemotePanel(
         addKeys(r6Left, listOf(Triple("◀", 0x25, 1.1f)))
         r6.addView(r6Left)
 
-        val r6Right = LinearLayout(context).apply {
+        val r6Right = KeyboardGridRow(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 2.75f)
