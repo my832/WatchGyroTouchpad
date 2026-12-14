@@ -20,7 +20,8 @@ class ScrollWheelView(
     context: Context,
     private val onScroll: (wheel: Int) -> Unit,
     private val onMiddleClick: () -> Unit,
-    private val onScrollTick: () -> Unit = {}
+    private val onScrollTick: () -> Unit = {},
+    private val keyboardRail: Boolean = false
 ) : View(context) {
 
     private val density = resources.displayMetrics.density
@@ -37,6 +38,7 @@ class ScrollWheelView(
             }
         }
 
+    private var edgePoints: FloatArray? = null
     private val housingRect = RectF()
     private val drumRect = RectF()
 
@@ -46,7 +48,7 @@ class ScrollWheelView(
     }
     private val housingStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = dp(1.3f)
+        strokeWidth = dp(if (keyboardRail) .9f else 1.3f)
     }
     private val drumPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -56,7 +58,7 @@ class ScrollWheelView(
     }
     private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
-        textSize = dp(9f)
+        textSize = dp(if (keyboardRail) 7.5f else 9f)
         isFakeBoldText = true
     }
 
@@ -71,16 +73,34 @@ class ScrollWheelView(
         if (w <= 0 || h <= 0) return
         val top = dp(1f)
         val bottom = h - dp(1f)
-        housingRect.set(dp(1f), top, w - dp(1f), bottom)
+        if (keyboardRail) {
+            val x = LandscapeEdge.trackLeftPx(w, density)
+            val right = x + dp(LandscapeEdge.TRACK_DP.toFloat())
+            housingRect.set(x + dp(.5f), top, right - dp(.5f), bottom)
+            drumRect.set(x + dp(2.25f), dp(13f), right - dp(2.25f), h - dp(13f))
 
-        val drumPadX = if (embeddedInBar) dp(8f) else dp(9f)
-        val drumPadY = if (embeddedInBar) dp(11f) else dp(14f)
-        drumRect.set(
-            drumPadX.coerceAtMost(w * 0.28f),
-            drumPadY,
-            (w - drumPadX).coerceAtLeast(w * 0.72f),
-            h - drumPadY
-        )
+            // The sensor-side area remains swipeable. Subtle texture, never a stretched block.
+            val extra = (w - dp(LandscapeEdge.HIT_DP.toFloat())).coerceAtLeast(0f)
+            val cols = (extra / dp(13f)).toInt()
+            val rows = (h / dp(17f)).toInt()
+            edgePoints = if (cols == 0 || rows == 0) null else FloatArray(cols * rows * 2).also { pts ->
+                var i = 0
+                for (col in 0 until cols) for (row in 0 until rows) {
+                    pts[i++] = extra * (col + .5f) / cols
+                    pts[i++] = h * (row + .5f) / rows
+                }
+            }
+        } else {
+            housingRect.set(dp(1f), top, w - dp(1f), bottom)
+            val drumPadX = if (embeddedInBar) dp(8f) else dp(9f)
+            val drumPadY = if (embeddedInBar) dp(11f) else dp(14f)
+            drumRect.set(
+                drumPadX.coerceAtMost(w * 0.28f),
+                drumPadY,
+                (w - drumPadX).coerceAtLeast(w * 0.72f),
+                h - drumPadY
+            )
+        }
 
         val drumColors = if (UiTheme.isGlassActive) {
             intArrayOf(
@@ -162,8 +182,13 @@ class ScrollWheelView(
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
 
+        edgePoints?.let { pts ->
+            ridgePaint.strokeWidth = dp(1.7f)
+            ridgePaint.color = if (isPressed) 0x6638bdf8 else 0x54526e90
+            canvas.drawPoints(pts, ridgePaint)
+        }
         if (!embeddedInBar) {
-            val outerRadius = dp(16f)
+            val outerRadius = dp(if (keyboardRail) 7.5f else 16f)
             if (UiTheme.isGlassActive) {
                 UiTheme.drawGlassPanelOverlay(
                     canvas = canvas,
@@ -180,7 +205,11 @@ class ScrollWheelView(
             }
         }
 
-        val drumRadius = dp(if (embeddedInBar) 8f else 10f)
+        val drumRadius = dp(when {
+            keyboardRail -> 5.5f
+            embeddedInBar -> 8f
+            else -> 10f
+        })
         canvas.drawRoundRect(drumRect, drumRadius, drumRadius, drumPaint)
         if (UiTheme.isGlassActive) {
             UiTheme.drawGlassPanelOverlay(
@@ -207,8 +236,8 @@ class ScrollWheelView(
             val normDist = (abs(y - drumCenterY) / halfH).coerceIn(0f, 1f)
             val shade = 1f - normDist * normDist
             val alpha = (70 + shade * 165).toInt().coerceIn(0, 255)
-            val inset = dp(4.5f + normDist * 3.5f)
-            ridgePaint.strokeWidth = dp(1.4f + shade * 1.1f)
+            val inset = if (keyboardRail) dp(2.4f + normDist * 1.55f) else dp(4.5f + normDist * 3.5f)
+            ridgePaint.strokeWidth = if (keyboardRail) dp(1f + shade * .65f) else dp(1.4f + shade * 1.1f)
             ridgePaint.color = if (isPressed) {
                 Color.argb(alpha, 56, 189, 248)
             } else {
@@ -222,7 +251,8 @@ class ScrollWheelView(
         arrowPaint.color = if (isPressed) Color.parseColor("#38BDF8") else Color.parseColor("#64748B")
         val topArrowY = if (embeddedInBar) dp(9.5f) else dp(11f)
         val botArrowY = if (embeddedInBar) height - dp(2.5f) else height - dp(4f)
-        canvas.drawText("▲", width * 0.5f, topArrowY, arrowPaint)
-        canvas.drawText("▼", width * 0.5f, botArrowY, arrowPaint)
+        val arrowX = if (keyboardRail) housingRect.centerX() else width * 0.5f
+        canvas.drawText("▲", arrowX, topArrowY, arrowPaint)
+        canvas.drawText("▼", arrowX, botArrowY, arrowPaint)
     }
 }

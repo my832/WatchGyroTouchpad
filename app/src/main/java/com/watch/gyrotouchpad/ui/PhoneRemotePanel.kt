@@ -134,9 +134,8 @@ class PhoneRemotePanel(
     private fun landscapeRightPaddingPx(): Int = maxOf(dp(14), safeRightInsetPx + dp(4))
 
     private fun applyLandscapeKeyboardPadding() {
-        // Keep a full 32dp of uninterrupted scroll surface past the camera. The rest of
-        // the wheel extends to the physical edge, including above/below a camera island.
-        val railWidth = dp(32) + leftEdge.extraWheelPx
+        // Extend hit testing above/below the camera, not the width of the visible grip.
+        val railWidth = leftEdge.wheelHitWidthPx(density)
         landscapeScrollWheel?.let { wheel ->
             if (wheel.layoutParams.width != railWidth) {
                 wheel.layoutParams = wheel.layoutParams.apply { width = railWidth }
@@ -1953,12 +1952,13 @@ class PhoneRemotePanel(
             context = context,
             onScroll = onScroll,
             onMiddleClick = onMiddleClick,
-            onScrollTick = onScrollTick
+            onScrollTick = onScrollTick,
+            keyboardRail = true
         ).apply {
             scrollSensitivity = this@PhoneRemotePanel.scrollSensitivity
             contentDescription = "竖向滚轮，上下滑动滚屏，轻点鼠标中键"
-            layoutParams = LayoutParams(dp(32), ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                marginEnd = dp(3)
+            layoutParams = LayoutParams(leftEdge.wheelHitWidthPx(density), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                marginEnd = dp(LandscapeEdge.KEY_GAP_DP)
             }
         }.also { splitRoot.addView(it) }
 

@@ -40,7 +40,6 @@ import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
@@ -71,6 +70,7 @@ import com.watch.gyrotouchpad.ui.OnboardingOverlayView
 import com.watch.gyrotouchpad.ui.PhoneRemotePanel
 import com.watch.gyrotouchpad.ui.TouchpadView
 import com.watch.gyrotouchpad.ui.UiTheme
+import com.watch.gyrotouchpad.ui.VolumeKeyPanel
 import com.watch.gyrotouchpad.ui.SettingsGlyph
 import com.watch.gyrotouchpad.ui.styleSettingsControls
 import com.watch.gyrotouchpad.ui.animatePanelIn
@@ -103,6 +103,7 @@ class MainActivity : Activity() {
     private var scanAfterBinding = false
     private var activityResumed = false
     private val volumeKeys = VolumeKeyRouter()
+    private var volumePanel: VolumeKeyPanel? = null
     private var volumeWarning: Toast? = null
     private var nextVolumeWarningAt = 0L
 
@@ -340,6 +341,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         activityResumed = false
+        volumePanel?.let { dismissVolumePanel() }
         volumeKeys.reset()
         volumeWarning?.cancel()
         volumeWarning = null
@@ -432,11 +434,16 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        dismissVolumePanel()
         window.decorView.post { runCatching { enableFullScreen() } }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (volumePanel != null) {
+            dismissVolumePanel()
+            return
+        }
         val guide = onboardingOverlay
         if (guide != null && guide.visibility == View.VISIBLE) {
             if (guide.goBack()) return
@@ -544,6 +551,7 @@ class MainActivity : Activity() {
     }
 
     private fun shouldTrackGyro(): Boolean {
+        if (volumePanel != null) return false
         if (onboardingOverlay?.visibility == View.VISIBLE) return false
         return when {
             currentPage == ScreenPage.TOUCHPAD -> true
@@ -703,7 +711,7 @@ class MainActivity : Activity() {
                 triggerFeedback(isLong = false)
             },
             presentationClock = presentationClock,
-            onSelectVolumeKeyMode = { anchor -> showVolumeKeyModePopup(anchor) },
+            onSelectVolumeKeyMode = { anchor -> showVolumeKeyPanel(anchor) },
             onSaveMacro = { macro: CustomMacro ->
                 val list = macroRepository.upsert(macro)
                 phoneRemotePanel?.updateMacros(list)
@@ -719,19 +727,29 @@ class MainActivity : Activity() {
         return panel
     }
 
-    private fun showVolumeKeyModePopup(anchor: View) {
-        val popup = PopupMenu(this, anchor)
-        VolumeKeyMode.entries.forEachIndexed { index, mode ->
-            popup.menu.add(0, index, index, mode.label + if (mode == settings.volumeKeyMode) "  ✓" else "")
+    private fun showVolumeKeyPanel(anchor: View) {
+        if (volumePanel != null || !activityResumed || !anchor.isAttachedToWindow) return
+        val panel = VolumeKeyPanel(this, settings.volumeKeyMode, settings.hidDeviceType) { mode ->
+            dismissVolumePanel()
+            if (mode != null) {
+                if (mode != settings.volumeKeyMode) {
+                    updateSettings(settings.copy(volumeKeyMode = mode))
+                    syncVolumeKeyLabel()
+                }
+                triggerFeedback(isLong = false)
+            }
         }
-        popup.setOnMenuItemClickListener { item ->
-            val mode = VolumeKeyMode.entries.getOrNull(item.itemId) ?: return@setOnMenuItemClickListener false
-            updateSettings(settings.copy(volumeKeyMode = mode))
-            syncSettingsToUi()
-            triggerFeedback(isLong = false)
-            true
-        }
-        popup.show()
+        volumePanel = panel
+        gyroController.stopTracking()
+        panel.updateConnection(hidMouseManager?.readyReportType)
+        panel.present(rootContainer)
+    }
+
+    private fun dismissVolumePanel() {
+        val panel = volumePanel ?: return
+        volumePanel = null
+        panel.dismiss()
+        resumeControls()
     }
 
     private fun handleStatusClick() {
@@ -2611,7 +2629,7 @@ class MainActivity : Activity() {
                 typeface = Typeface.DEFAULT_BOLD
                 background = pillDrawable(COLOR_SURFACE_VARIANT, dp(12))
                 setPadding(dp(10), dp(5), dp(10), dp(5))
-                setOnClickListener { showVolumeKeyModePopup(it) }
+                setOnClickListener { showVolumeKeyPanel(it) }
             }
             volRow.addView(volumeKeyModeBtn)
             sec.addView(volRow)
@@ -2772,6 +2790,14 @@ class MainActivity : Activity() {
         if (activityResumed && shouldTrackGyro()) gyroController.startTracking()
     }
 
+    private fun syncVolumeKeyLabel() {
+        val volumeMode = settings.volumeKeyMode
+        volumeKeyModeBtn.text = if (isWatch || volumeMode == VolumeKeyMode.MOUSE_BUTTONS) {
+            volumeMode.shortLabel
+        } else volumeMode.label
+        volumeKeyModeBtn.contentDescription = "音量键功能：${volumeMode.label}"
+    }
+
     private fun syncSettingsToUi() {
         sensitivityValueText.text = String.format("%.1fx", settings.sensitivity)
         sensitivitySeekBar.progress = (((settings.sensitivity * 10f).roundToInt() - 2) / 2).coerceIn(0, 49)
@@ -2788,11 +2814,7 @@ class MainActivity : Activity() {
 
         vibrationBtn.text = settings.vibrationLevel.label
         keySoundSwitch.isChecked = settings.keySoundEnabled
-        val volumeMode = settings.volumeKeyMode
-        volumeKeyModeBtn.text = if (isWatch || volumeMode == VolumeKeyMode.MOUSE_BUTTONS) {
-            volumeMode.shortLabel
-        } else volumeMode.label
-        volumeKeyModeBtn.contentDescription = "音量键功能：${volumeMode.label}"
+        syncVolumeKeyLabel()
 
         invertXSwitch.isChecked = settings.invertX
         invertYSwitch.isChecked = settings.invertY
@@ -2825,6 +2847,7 @@ class MainActivity : Activity() {
         modeQuickSwitchBtn.text = "经典 HID · ${typeShort} ›"
         val state = hidState
         onboardingOverlay?.updateConnection(state)
+        volumePanel?.updateConnection(hidMouseManager?.readyReportType)
         val (color, label, subLabel) = when (state) {
             is HidConnectionState.Connected -> Triple(
                 COLOR_ACCENT_GREEN,
