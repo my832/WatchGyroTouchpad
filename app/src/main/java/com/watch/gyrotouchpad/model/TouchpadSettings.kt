@@ -81,6 +81,7 @@ data class TouchpadSettings(
     val keySoundEnabled: Boolean = false,
     val pauseGyroWhileTyping: Boolean = true,
     val volumeKeyMode: VolumeKeyMode = VolumeKeyMode.OFF,
+    val tapToLockModifiers: Boolean = true,
     val hidDeviceType: HidDeviceType = HidDeviceType.COMBO_KB_MOUSE,
     val uiStyle: UiStyle = UiStyle.CLASSIC_DARK
 ) {
@@ -138,6 +139,7 @@ class SettingsRepository(context: Context) {
             keySoundEnabled = prefs.getBoolean(KEY_SOUND_ENABLED, false),
             pauseGyroWhileTyping = prefs.getBoolean(KEY_PAUSE_GYRO_TYPING, true),
             volumeKeyMode = volMode,
+            tapToLockModifiers = prefs.getBoolean(KEY_LOCK_MODIFIERS, true),
             hidDeviceType = devType,
             uiStyle = style
         )
@@ -159,6 +161,7 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_SOUND_ENABLED, settings.keySoundEnabled)
             .putBoolean(KEY_PAUSE_GYRO_TYPING, settings.pauseGyroWhileTyping)
             .putString(KEY_VOLUME_KEY_MODE, settings.volumeKeyMode.name)
+            .putBoolean(KEY_LOCK_MODIFIERS, settings.tapToLockModifiers)
             .putString(KEY_HID_DEVICE_TYPE, settings.hidDeviceType.name)
             .putString(KEY_UI_STYLE, settings.uiStyle.name)
             .apply()
@@ -296,6 +299,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_SOUND_ENABLED = "key_sound_enabled"
         private const val KEY_PAUSE_GYRO_TYPING = "pause_gyro_while_typing"
         private const val KEY_VOLUME_KEY_MODE = "volume_key_mode"
+        private const val KEY_LOCK_MODIFIERS = "tap_to_lock_modifiers"
         private const val KEY_LAST_BT_ADDR = "last_bt_address"
         private const val KEY_HID_DEVICE_TYPE = "hid_device_type"
         private const val KEY_UI_STYLE = "ui_style_v1"

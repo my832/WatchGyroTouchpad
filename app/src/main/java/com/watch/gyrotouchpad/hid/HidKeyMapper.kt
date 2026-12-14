@@ -22,6 +22,10 @@ object HidKeyMapper {
     const val HID_MOD_LALT = 0x04
     const val HID_MOD_LGUI = 0x08
 
+    // The two physical Shift and Alt keys on the wide keyboard are independent.
+    const val VK_RSHIFT = 0xA1
+    const val VK_RALT = 0xA5
+
     // Report ID 分配
     const val REPORT_ID_MOUSE = 1
     const val REPORT_ID_KEYBOARD = 2
@@ -193,6 +197,31 @@ object HidKeyMapper {
             0x5D -> 0x65 // Application / Menu
             else -> 0x00
         }
+    }
+
+    /** Reports for pressed keys, latched modifiers and one optional shortcut pulse. */
+    fun heldReport(held: Set<Int>, extra: Int? = null, modifierMask: Int = 0): ByteArray {
+        val report = ByteArray(8)
+        var mods = toHidModifier(modifierMask).toInt() and 0xff
+        var index = 2
+        fun add(key: Int) {
+            when (key) {
+                0x10 -> mods = mods or HID_MOD_LSHIFT
+                0x11 -> mods = mods or HID_MOD_LCTRL
+                0x12 -> mods = mods or HID_MOD_LALT
+                0x5B -> mods = mods or HID_MOD_LGUI
+                VK_RSHIFT -> mods = mods or 0x20
+                VK_RALT -> mods = mods or 0x40
+                else -> {
+                    val usage = toHidKeyUsage(key)
+                    if (usage.toInt() != 0 && index < report.size) report[index++] = usage
+                }
+            }
+        }
+        held.forEach { add(it) }
+        if (extra != null && extra !in held) add(extra)
+        report[0] = mods.toByte()
+        return report
     }
 
     /**

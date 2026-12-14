@@ -114,6 +114,10 @@ class BluetoothHidMouseManager(
     @Volatile private var reportSession: ReportSession? = null
     @Volatile private var deviceType = initialDeviceType
     @Volatile private var currentButtonMask = 0
+    private val shortcuts = ShortcutSender(
+        send = ::sendCheckedReport,
+        schedule = { delay, run -> mainHandler.postDelayed({ run() }, delay) }
+    )
     private val volumeMouse = VolumeMouseSender(
         heldButtons = { currentButtonMask },
         send = ::sendCheckedReport,
@@ -744,6 +748,7 @@ class BluetoothHidMouseManager(
 
     private fun clearReportSession() {
         reportSession = null
+        shortcuts.reset(release = false)
         volumeMouse.reset(release = false)
         clearPendingMove()
         currentButtonMask = 0
@@ -959,19 +964,17 @@ class BluetoothHidMouseManager(
         sendReport(buttons = currentButtonMask, dx = 0, dy = 0, wheel = wheel.coerceIn(-127, 127))
     }
 
-    fun sendKeyTap(vkCode: Int, modifierMask: Int = 0) {
-        if (modifierMask == 0) {
-            val consumer = HidKeyMapper.toConsumerUsage(vkCode)
-            if (consumer != null) {
-                sendConsumerUsage(consumer)
-                return
-            }
-        }
-        sendRawReport(HidKeyMapper.REPORT_ID_KEYBOARD, HidKeyMapper.buildKeyboardReport(vkCode, modifierMask, true))
-        mainHandler.postDelayed({
-            sendRawReport(HidKeyMapper.REPORT_ID_KEYBOARD, HidKeyMapper.buildKeyboardReport(0, 0, false))
-        }, CLICK_RELEASE_DELAY_MS)
+    internal val shortcutsBusy: Boolean get() = shortcuts.busy
+
+    internal fun sendKeyTap(vkCode: Int, modifierMask: Int, held: Set<Int>) {
+        if (readyReportType == HidDeviceType.COMBO_KB_MOUSE) shortcuts.tap(vkCode, modifierMask, held)
     }
+
+    internal fun sendHeldKeys(held: Set<Int>) {
+        if (readyReportType == HidDeviceType.COMBO_KB_MOUSE) shortcuts.state(held)
+    }
+
+    internal fun releaseShortcuts() = shortcuts.reset(release = true)
 
     fun sendKeyboardReport(report: ByteArray) {
         sendRawReport(HidKeyMapper.REPORT_ID_KEYBOARD, report)
@@ -1003,10 +1006,6 @@ class BluetoothHidMouseManager(
         }.onFailure { mainHandler.post { result(false) } }
     }
 
-    fun sendKeyState(vkCode: Int, modifierMask: Int = 0, down: Boolean) {
-        sendRawReport(HidKeyMapper.REPORT_ID_KEYBOARD, HidKeyMapper.buildKeyboardReport(vkCode, modifierMask, down))
-    }
-
     fun sendGamepadReport(buttonMask: Int, axisX: Int, axisY: Int) {
         sendRawReport(
             HidKeyMapper.REPORT_ID_GAMEPAD,
@@ -1019,15 +1018,6 @@ class BluetoothHidMouseManager(
             HidKeyMapper.REPORT_ID_TOUCH,
             HidKeyMapper.buildTouchscreenReport(down, xNorm, yNorm)
         )
-    }
-
-    private fun sendConsumerUsage(usage: Int) {
-        val lo = (usage and 0xFF).toByte()
-        val hi = ((usage ushr 8) and 0xFF).toByte()
-        sendRawReport(HidKeyMapper.REPORT_ID_MEDIA, byteArrayOf(lo, hi))
-        mainHandler.postDelayed({
-            sendRawReport(HidKeyMapper.REPORT_ID_MEDIA, byteArrayOf(0x00, 0x00))
-        }, CLICK_RELEASE_DELAY_MS)
     }
 
     private fun performClick(buttonMask: Int) {

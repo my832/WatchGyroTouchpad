@@ -38,35 +38,6 @@ class ScrollWheelView(
             }
         }
 
-    private var railEdge = LandscapeEdge()
-    private val railOrigin = IntArray(2)
-    private val notches = ArrayList<android.graphics.Rect>()
-
-    internal fun setRailEdge(edge: LandscapeEdge) {
-        if (railEdge == edge) return
-        railEdge = edge
-        requestLayout()
-        invalidate()
-    }
-
-    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        super.onLayout(changed, left, top, right, bottom)
-        if (!keyboardRail) return
-        notches.clear()
-        if (railEdge.holes.isNotEmpty()) {
-            getLocationInWindow(railOrigin)
-            val gap = (dp(2f) + .5f).toInt()
-            for (hole in railEdge.holes) {
-                if (hole.near >= railOrigin[0] + width || hole.far <= railOrigin[0]) continue
-                val y0 = (hole.top - gap - railOrigin[1]).coerceAtLeast(0)
-                val y1 = (hole.bottom + gap - railOrigin[1]).coerceAtMost(height)
-                if (y0 < y1) notches.add(android.graphics.Rect(0, y0, width, y1))
-            }
-        }
-        // A rotation can move the notch even when this view's size never changes.
-        invalidate()
-    }
-
     private val housingRect = RectF()
     private val drumRect = RectF()
 
@@ -147,7 +118,6 @@ class ScrollWheelView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (notches.any { it.contains(event.x.toInt(), event.y.toInt()) }) return false
                 parent?.requestDisallowInterceptTouchEvent(true)
                 lastY = event.y
                 accum = 0f
@@ -197,11 +167,8 @@ class ScrollWheelView(
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
 
-        // Split the grip only over the camera. The clear sections share one scroll gesture.
-        if (notches.isNotEmpty()) {
-            canvas.save()
-            for (i in notches.indices) canvas.clipOutRect(notches[i])
-        }
+        // A DisplayCutout rectangle overestimates the actual camera. Paint continuously;
+        // Android and the physical panel determine which pixels and touches are available.
         if (!embeddedInBar) {
             val outerRadius = dp(if (keyboardRail) 7.5f else 16f)
             if (UiTheme.isGlassActive) {
@@ -269,6 +236,5 @@ class ScrollWheelView(
         val arrowX = if (keyboardRail) housingRect.centerX() else width * 0.5f
         canvas.drawText("▲", arrowX, topArrowY, arrowPaint)
         canvas.drawText("▼", arrowX, botArrowY, arrowPaint)
-        if (notches.isNotEmpty()) canvas.restore()
     }
 }

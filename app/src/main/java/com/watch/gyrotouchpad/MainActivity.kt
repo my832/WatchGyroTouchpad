@@ -71,6 +71,7 @@ import com.watch.gyrotouchpad.ui.PhoneRemotePanel
 import com.watch.gyrotouchpad.ui.TouchpadView
 import com.watch.gyrotouchpad.ui.UiTheme
 import com.watch.gyrotouchpad.ui.VolumeKeyPanel
+import com.watch.gyrotouchpad.ui.ModifierModeRow
 import com.watch.gyrotouchpad.ui.SettingsGlyph
 import com.watch.gyrotouchpad.ui.styleSettingsControls
 import com.watch.gyrotouchpad.ui.animatePanelIn
@@ -113,7 +114,7 @@ class MainActivity : Activity() {
                 stopText("连接已断开，请核对电脑端最后一个字符")
                 if (::touchpadCanvasView.isInitialized) touchpadCanvasView.cancelInteraction()
                 phoneRemotePanel?.releaseHeldControls()
-                heldKeyboardKeys.clear()
+                releaseKeyboard()
                 resetGamepadState()
             }
             updateConnectionUi()
@@ -148,6 +149,8 @@ class MainActivity : Activity() {
 
         override fun onServiceDisconnected(name: ComponentName) {
             stopText("蓝牙服务已中断")
+            phoneRemotePanel?.releaseHeldControls()
+            releaseKeyboard()
             hidMouseManager?.removeObserver(hidObserver)
             hidMouseManager = null
             updateBtScanListUi(false, emptyList())
@@ -243,6 +246,7 @@ class MainActivity : Activity() {
     private lateinit var vibrationBtn: TextView
     private lateinit var keySoundSwitch: Switch
     private lateinit var volumeKeyModeBtn: TextView
+    private var modifierModeRow: ModifierModeRow? = null
     private lateinit var calibrateButton: TextView
     private lateinit var invertXSwitch: Switch
     private lateinit var invertYSwitch: Switch
@@ -352,8 +356,7 @@ class MainActivity : Activity() {
         touchpadCanvasView.cancelInteraction()
         gyroController.stopTracking()
         phoneRemotePanel?.releaseHeldControls()
-        heldKeyboardKeys.clear()
-        sendHeldKeyboardReport()
+        releaseKeyboard()
         resetGamepadState()
         dispatchLeftHold(false)
         dispatchRightHold(false)
@@ -679,6 +682,7 @@ class MainActivity : Activity() {
                 dispatchKeyTap(vk, mod)
                 triggerFeedback(isLong = false)
             },
+            onReleaseKeyboard = ::releaseKeyboard,
             onSendKeyState = { vk, down ->
                 if (settings.hidDeviceType != HidDeviceType.GAMEPAD) {
                     dispatchKeyState(vk, down)
@@ -712,6 +716,7 @@ class MainActivity : Activity() {
             },
             presentationClock = presentationClock,
             onSelectVolumeKeyMode = { anchor -> showVolumeKeyPanel(anchor) },
+            onChangeModifierMode = ::changeModifierMode,
             onSaveMacro = { macro: CustomMacro ->
                 val list = macroRepository.upsert(macro)
                 phoneRemotePanel?.updateMacros(list)
@@ -727,9 +732,16 @@ class MainActivity : Activity() {
         return panel
     }
 
+    private fun changeModifierMode(latched: Boolean) {
+        if (isWatch || settings.tapToLockModifiers == latched) return
+        updateSettings(settings.copy(tapToLockModifiers = latched))
+        triggerFeedback(isLong = false)
+    }
+
     private fun showVolumeKeyPanel(anchor: View) {
         if (volumePanel != null || !activityResumed || !anchor.isAttachedToWindow) return
-        val panel = VolumeKeyPanel(this, settings.volumeKeyMode, settings.hidDeviceType) { mode ->
+        val panel = VolumeKeyPanel(this, settings.volumeKeyMode, settings.hidDeviceType,
+            if (isWatch) null else settings.tapToLockModifiers, ::changeModifierMode) { mode ->
             dismissVolumePanel()
             if (mode != null) {
                 if (mode != settings.volumeKeyMode) {
@@ -808,23 +820,9 @@ class MainActivity : Activity() {
         hidMouseManager?.scroll(if (settings.reverseScroll) -wheel else wheel)
     }
 
-    private fun sendHeldKeyboardReport(extraKey: Int? = null, extraModifiers: Int = 0) {
-        var mods = HidKeyMapper.toHidModifier(extraModifiers).toInt() and 0xff
-        val keys = (heldKeyboardKeys + listOfNotNull(extraKey)).toList()
-        val usages = mutableListOf<Byte>()
-        for (key in keys) {
-            when (key) {
-                0x10 -> mods = mods or HidKeyMapper.HID_MOD_LSHIFT
-                0x11 -> mods = mods or HidKeyMapper.HID_MOD_LCTRL
-                0x12 -> mods = mods or HidKeyMapper.HID_MOD_LALT
-                0x5B -> mods = mods or HidKeyMapper.HID_MOD_LGUI
-                else -> HidKeyMapper.toHidKeyUsage(key).let { if (it.toInt() != 0 && usages.size < 6) usages.add(it) }
-            }
-        }
-        val report = ByteArray(8)
-        report[0] = mods.toByte()
-        usages.forEachIndexed { i, usage -> report[i + 2] = usage }
-        hidMouseManager?.sendKeyboardReport(report)
+    private fun releaseKeyboard() {
+        heldKeyboardKeys.clear()
+        hidMouseManager?.releaseShortcuts()
     }
 
     private fun applyGestures() {
@@ -853,19 +851,14 @@ class MainActivity : Activity() {
     }
 
     private fun dispatchKeyTap(vkCode: Int, modifierMask: Int) {
-        if (textJob != null) return
-        if (modifierMask == 0 && HidKeyMapper.toConsumerUsage(vkCode) != null) {
-            hidMouseManager?.sendKeyTap(vkCode, modifierMask)
-            return
-        }
-        sendHeldKeyboardReport(vkCode, modifierMask)
-        mainHandler.postDelayed({ sendHeldKeyboardReport() }, 25L)
+        if (textJob != null || !activityResumed) return
+        hidMouseManager?.sendKeyTap(vkCode, modifierMask, heldKeyboardKeys)
     }
 
     private fun dispatchKeyState(vkCode: Int, down: Boolean) {
-        if (textJob != null) return
-        if (down) heldKeyboardKeys.add(vkCode) else heldKeyboardKeys.remove(vkCode)
-        sendHeldKeyboardReport()
+        if (textJob != null || !activityResumed) return
+        val changed = if (down) heldKeyboardKeys.add(vkCode) else heldKeyboardKeys.remove(vkCode)
+        if (changed) hidMouseManager?.sendHeldKeys(heldKeyboardKeys)
     }
 
     private fun dispatchGamepadState() {
@@ -906,7 +899,7 @@ class MainActivity : Activity() {
         textJob = plan
         textSession++
         acceptedChars = 0
-        // Let any earlier UI key-up finish before the first character.
+        // Do not mix text reports with a shortcut that is still restoring its keys.
         mainHandler.postDelayed(sendNextTextKey, 45L)
         return true
     }
@@ -932,6 +925,10 @@ class MainActivity : Activity() {
         val manager = hidMouseManager
         if (manager == null || !isTextHostConnected()) {
             stopText("蓝牙连接已断开")
+            return
+        }
+        if (manager.shortcutsBusy) {
+            mainHandler.postDelayed(sendNextTextKey, 15L)
             return
         }
         val id = textSession
@@ -2551,7 +2548,7 @@ class MainActivity : Activity() {
         addCategorySection(
             icon = "3 10 7 10 10 3 14 21 17 12 21 12",
             title = "交互与反馈",
-            subtitle = "振动、提示音与音量键",
+            subtitle = if (isWatch) "振动、提示音与音量键" else "振动、提示音、音量键与修饰键",
             accentColor = COLOR_ACCENT_AMBER
         ) { sec ->
             val vibRow = buildRow()
@@ -2633,6 +2630,11 @@ class MainActivity : Activity() {
             }
             volRow.addView(volumeKeyModeBtn)
             sec.addView(volRow)
+            if (!isWatch) {
+                sec.addView(spacer(12))
+                modifierModeRow = ModifierModeRow(this, settings.tapToLockModifiers, ::changeModifierMode)
+                    .also { sec.addView(it) }
+            }
         }
 
         // 5. 关于与帮助
@@ -2815,6 +2817,8 @@ class MainActivity : Activity() {
         vibrationBtn.text = settings.vibrationLevel.label
         keySoundSwitch.isChecked = settings.keySoundEnabled
         syncVolumeKeyLabel()
+        modifierModeRow?.sync(settings.tapToLockModifiers)
+        phoneRemotePanel?.setModifierMode(settings.tapToLockModifiers)
 
         invertXSwitch.isChecked = settings.invertX
         invertYSwitch.isChecked = settings.invertY
@@ -2958,6 +2962,10 @@ class MainActivity : Activity() {
     }
 
     private fun updateSettings(updated: TouchpadSettings) {
+        if (settings.tapToLockModifiers != updated.tapToLockModifiers) {
+            phoneRemotePanel?.setModifierMode(updated.tapToLockModifiers)
+            modifierModeRow?.sync(updated.tapToLockModifiers)
+        }
         if (settings.volumeKeyMode != updated.volumeKeyMode) {
             hidMouseManager?.cancelVolumeMouse()
             volumeWarning?.cancel()

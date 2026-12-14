@@ -40,6 +40,7 @@ import com.watch.gyrotouchpad.model.TrackpadGesture
 import com.watch.gyrotouchpad.model.PresentationClock
 import com.watch.gyrotouchpad.model.CustomMacro
 import com.watch.gyrotouchpad.model.VolumeKeyMode
+import com.watch.gyrotouchpad.model.ModifierKeys
 import kotlin.math.roundToInt
 
 /**
@@ -73,6 +74,7 @@ class PhoneRemotePanel(
     private val onScrollTick: () -> Unit = {},
     private val onAbsoluteTouch: (down: Boolean, xNorm: Float, yNorm: Float) -> Unit,
     private val onSendKey: (vk: Int, mod: Int) -> Unit,
+    private val onReleaseKeyboard: () -> Unit,
     private val onSendKeyState: (vk: Int, down: Boolean) -> Unit,
     private val onGamepadAxis: (axisX: Int, axisY: Int) -> Unit,
     private val onGamepadButton: (buttonBit: Int, down: Boolean) -> Unit,
@@ -82,6 +84,7 @@ class PhoneRemotePanel(
     private val onGestureConfig: (Boolean, Boolean) -> Unit,
     private val presentationClock: PresentationClock,
     private val onSelectVolumeKeyMode: (View) -> Unit,
+    private val onChangeModifierMode: (Boolean) -> Unit,
     private val onSaveMacro: (CustomMacro) -> Unit,
     private val onDeleteMacro: (String) -> Unit
 ) : LinearLayout(context) {
@@ -105,6 +108,10 @@ class PhoneRemotePanel(
     private val tabPill: View
     private val slideEase = DecelerateInterpolator(1.65f)
     private val landscapeVolumeBtn: TextView
+    private val landscapeModifierBtn: TextView
+    private val narrowLandscape = with(resources.configuration) {
+        maxOf(screenWidthDp, screenHeightDp) < 810 || fontScale > 1.2f
+    }
 
     private val landscapeTopBar: LinearLayout
     private val landscapeStatusDot: View
@@ -134,7 +141,6 @@ class PhoneRemotePanel(
     private fun landscapeRightPaddingPx(): Int = maxOf(dp(14), safeRightInsetPx + dp(4))
 
     private fun applyLandscapeKeyboardPadding() {
-        landscapeScrollWheel?.setRailEdge(leftEdge)
         // Keys and mini-pad controls handle camera collisions row by row in the same layout pass.
         keyboardLandscapeView.setPadding(0, 0, (dp(14) - rightEdge.protectedPx).coerceAtLeast(0), 0)
         landscapeBoard.requestLayout()
@@ -173,19 +179,31 @@ class PhoneRemotePanel(
                 if (row.visibility == GONE || row.height <= 0) continue
                 val y0 = origin[1] + row.top
                 val y1 = origin[1] + row.bottom
-                val l = paddingLeft + leftEdge.clearance(y0, y1, fromLeft, gap)
+                val inset = leftEdge.clearance(y0, y1, fromLeft, gap)
                 val r = width - paddingRight - rightEdge.clearance(y0, y1, fromRight, gap)
+                // Recover the old cutout margin in the keycap itself, not in the wheel.
+                // Keep the rest of the keys, divider and mini-pad at their original positions.
+                val l = if (row is KeyboardGridRow) paddingLeft else paddingLeft + inset
                 if (l >= r) continue
                 val adjusted = row is KeyboardGridRow && row.setEdgeWidths(
-                    keyboardGrid.leadingGain(x + l, r - l),
-                    keyboardGrid.trailingLoss(x + r, r - l, referenceEnd)
+                    keyboardGrid.extendedFirstKey(x + l, r - l, inset),
+                    keyboardGrid.trailingLoss(x + r, r - l - inset, referenceEnd)
                 )
-                if (!adjusted && row.left == l && row.right == r) continue
-                row.measure(
-                    MeasureSpec.makeMeasureSpec(r - l, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(row.height, MeasureSpec.EXACTLY)
-                )
-                row.layout(l, row.top, r, row.bottom)
+                if (adjusted || row.left != l || row.right != r) {
+                    row.measure(
+                        MeasureSpec.makeMeasureSpec(r - l, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(row.height, MeasureSpec.EXACTLY)
+                    )
+                    row.layout(l, row.top, r, row.bottom)
+                }
+                if (row is KeyboardGridRow) {
+                    var first = row.getChildAt(0)
+                    while (first is KeyboardGridRow) first = first.getChildAt(0)
+                    val space = keyboardGrid.labelInset(first.width, inset)
+                    if (space != first.paddingLeft) {
+                        first.setPadding(space, first.paddingTop, first.paddingRight, first.paddingBottom)
+                    }
+                }
             }
         }
     }
@@ -216,7 +234,8 @@ class PhoneRemotePanel(
     private lateinit var landscapeMiniMouseBar: LinearLayout
     private var isLandscapeTouchpadOpen = false
     private var isLandscapeTouchpadExpanded = false
-    private var stickyModMask = 0
+    private val modifiers = ModifierKeys()
+    private val modifierContacts = mutableSetOf<TextView>()
     private val modButtons = mutableMapOf<Int, MutableList<TextView>>()
 
     // 自由自定义手柄 & 全屏手柄状态
@@ -465,9 +484,6 @@ class PhoneRemotePanel(
         addView(topBar)
 
         // Keep the same controls on narrow landscape displays.
-        val narrowLandscape = with(resources.configuration) {
-            maxOf(screenWidthDp, screenHeightDp) < 700 || fontScale > 1.2f
-        }
         // ========== 横屏极简顶部条（仅横屏键盘/手柄时显示） ==========
         fun toolSlot(widthDp: Int, compactWeight: Float, last: Boolean = false) = LayoutParams(
             if (narrowLandscape) 0 else dp(widthDp), ViewGroup.LayoutParams.MATCH_PARENT,
@@ -564,6 +580,18 @@ class PhoneRemotePanel(
             setOnClickListener { onSelectVolumeKeyMode(this) }
         }
         landscapeTopBar.addView(landscapeVolumeBtn)
+
+        // Use the free space after volume on wide screens. Fixed weights on compact screens
+        // keep the surrounding controls and keyboard still when the user changes mode.
+        landscapeModifierBtn = TextView(context).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            fitToolLabel(12)
+            layoutParams = toolSlot(100, .78f)
+            isFocusable = true
+            setOnClickListener { onChangeModifierMode(!modifiers.tapToLock) }
+        }
+        landscapeTopBar.addView(landscapeModifierBtn)
+        updateModifierShortcut()
 
         if (!narrowLandscape) landscapeTopBar.addView(View(context).apply {
             layoutParams = LayoutParams(0, 1, 1f)
@@ -922,6 +950,7 @@ class PhoneRemotePanel(
     }
 
     fun setLandscapeMode(landscape: Boolean) {
+        if (isLandscapeMode != landscape) releaseKeyboardControls()
         isLandscapeMode = landscape
         if (isGamepadFullscreen) return
         if (landscape) {
@@ -968,17 +997,46 @@ class PhoneRemotePanel(
         updateLandscapeAirClickVisibility()
     }
 
+    private fun updateModifierShortcut() {
+        val locked = modifiers.tapToLock
+        val name = if (locked) "连按" else "短按"
+        val tint = UiTheme.accentText()
+        landscapeModifierBtn.apply {
+            text = if (narrowLandscape) name else "修饰键 · $name"
+            contentDescription = if (locked) {
+                "修饰键连按：点按锁定，再点解除。点此切换至短按"
+            } else {
+                "修饰键短按：按住生效，松手释放。点此切换至连按"
+            }
+            setTextColor(if (locked) tint else COLOR_TEXT_PRIMARY)
+            val fill = if (locked) (tint and 0xFFFFFF) or 0x27000000 else COLOR_SURFACE_VARIANT
+            background = UiTheme.pressablePillDrawable(fill, dp(18).toFloat())
+        }
+    }
+
+    fun setModifierMode(tapToLock: Boolean) {
+        if (modifiers.tapToLock == tapToLock) return
+        releaseKeyboardControls()
+        modifiers.changeMode(tapToLock)
+        updateModifierShortcut()
+        updateModButtonsUi()
+    }
+
+    private fun releaseKeyboardControls() {
+        onReleaseKeyboard()
+        heldUiKeys.clear()
+        modifierContacts.clear()
+        modifiers.reset()
+        modButtons.values.forEach { list -> list.forEach { it.isPressed = false } }
+        updateModButtonsUi()
+    }
+
     fun releaseHeldControls() {
         touchpadView.cancelInteraction()
         if (this::portraitKeyboardTouchpad.isInitialized) portraitKeyboardTouchpad.cancelInteraction()
         if (this::landscapeTouchpadView.isInitialized) landscapeTouchpadView.cancelInteraction()
         landscapeAirClickPad?.cancelInteraction()
-        heldUiKeys.toList().forEach { onSendKeyState(it, false) }
-        heldUiKeys.clear()
-        if (stickyModMask != 0) {
-            stickyModMask = 0
-            updateModButtonsUi()
-        }
+        releaseKeyboardControls()
         stopTvRockerRepeat()
         if (this::customGamepadView.isInitialized) {
             customGamepadView.releaseAllControls()
@@ -1920,12 +1978,6 @@ class PhoneRemotePanel(
                 layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
                     if (idx < mods.lastIndex) marginEnd = dp(5)
                 }
-                attachHeldKey(this, when (bit) {
-                    HidKeyMapper.MOD_SHIFT -> 0x10
-                    HidKeyMapper.MOD_CTRL -> 0x11
-                    HidKeyMapper.MOD_ALT -> 0x12
-                    else -> 0x5B
-                })
             }
             registerModButton(bit, btn)
             modRow.addView(btn)
@@ -2006,7 +2058,6 @@ class PhoneRemotePanel(
             keyboardRail = true
         ).apply {
             scrollSensitivity = this@PhoneRemotePanel.scrollSensitivity
-            setRailEdge(leftEdge)
             contentDescription = "竖向滚轮，上下滑动滚屏，轻点鼠标中键"
             layoutParams = LayoutParams(LandscapeEdge.wheelWidthPx(density), ViewGroup.LayoutParams.MATCH_PARENT).apply {
                 marginEnd = dp(LandscapeEdge.KEY_GAP_DP)
@@ -2024,7 +2075,7 @@ class PhoneRemotePanel(
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
         }
 
-        fun landRow(weight: Float, topMarginPx: Int = keyGapPx): LinearLayout = KeyboardGridRow(context).apply {
+        fun landRow(weight: Float, topMarginPx: Int = keyGapPx, band: LetterBand? = null): LinearLayout = KeyboardGridRow(context, band).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, weight).apply {
@@ -2122,7 +2173,7 @@ class PhoneRemotePanel(
         board.addView(r2)
 
         // Row 3: Tab, Q..P, {/[, }/], |/\
-        val r3 = landRow(1.1f)
+        val r3 = landRow(1.1f, band = LetterBand.QWERTY)
         val r3Keys = mutableListOf(Triple("Tab", 0x09, 1.65f))
         for (ch in listOf("Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P")) {
             r3Keys.add(Triple(ch, ch[0].code, 1f))
@@ -2134,7 +2185,7 @@ class PhoneRemotePanel(
         board.addView(r3)
 
         // Row 4: Caps, A..L, :/;, "/', ↵ 回车
-        val r4 = landRow(1.1f)
+        val r4 = landRow(1.1f, band = LetterBand.HOME)
         val r4Keys = mutableListOf(Triple("Caps", 0x14, 1.95f))
         for (ch in listOf("A", "S", "D", "F", "G", "H", "J", "K", "L")) {
             r4Keys.add(Triple(ch, ch[0].code, 1f))
@@ -2145,7 +2196,7 @@ class PhoneRemotePanel(
         addKeys(r4, r4Keys)
         board.addView(r4)
 
-        fun buildModBtn(bit: Int, label: String, w: Float, endMarginPx: Int): TextView {
+        fun buildModBtn(bit: Int, label: String, w: Float, endMarginPx: Int, right: Boolean = false): TextView {
             val btn = TextView(context).apply {
                 text = label
                 textSize = 12f
@@ -2155,20 +2206,14 @@ class PhoneRemotePanel(
                     marginEnd = endMarginPx
                 }
                 fitKeyLabel(1, 12)
-                attachHeldKey(this, when (bit) {
-                    HidKeyMapper.MOD_SHIFT -> 0x10
-                    HidKeyMapper.MOD_CTRL -> 0x11
-                    HidKeyMapper.MOD_ALT -> 0x12
-                    else -> 0x5B
-                })
             }
-            registerModButton(bit, btn)
+            registerModButton(bit, btn, right)
             return btn
         }
 
         // Row 5 & Row 6 左右 12.25 : 2.75 精确分栏，确保 ▲ 与 ▼ 像素级垂直对齐
         val r5 = landRow(1.1f)
-        val r5Left = KeyboardGridRow(context).apply {
+        val r5Left = KeyboardGridRow(context, LetterBand.LOWER).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 12.25f).apply {
@@ -2192,7 +2237,7 @@ class PhoneRemotePanel(
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 2.75f)
         }
         addKeys(r5Right, listOf(Triple("▲", 0x26, 1f)), lastEndMarginPx = keyGapPx)
-        r5Right.addView(buildModBtn(HidKeyMapper.MOD_SHIFT, "Shift", 1f, 0))
+        r5Right.addView(buildModBtn(HidKeyMapper.MOD_SHIFT, "Shift", 1f, 0, right = true))
         r5.addView(r5Right)
         board.addView(r5)
 
@@ -2208,7 +2253,7 @@ class PhoneRemotePanel(
         r6Left.addView(buildModBtn(HidKeyMapper.MOD_WIN, "Win", 1.4f, keyGapPx))
         r6Left.addView(buildModBtn(HidKeyMapper.MOD_ALT, "Alt", 1.4f, keyGapPx))
         addKeys(r6Left, listOf(Triple("空格", 0x20, 5.65f)), lastEndMarginPx = keyGapPx)
-        r6Left.addView(buildModBtn(HidKeyMapper.MOD_ALT, "Alt", 1.1f, keyGapPx))
+        r6Left.addView(buildModBtn(HidKeyMapper.MOD_ALT, "Alt", 1.1f, keyGapPx, right = true))
         addKeys(r6Left, listOf(Triple("◀", 0x25, 1.1f)))
         r6.addView(r6Left)
 
@@ -2536,12 +2581,7 @@ class PhoneRemotePanel(
                 if (onCustomClick != null) {
                     onCustomClick()
                 } else if (primaryMod != 0) {
-                    val mergedMod = stickyModMask or primaryMod
-                    onSendKey(primaryVk, mergedMod)
-                    if (stickyModMask != 0) {
-                        stickyModMask = 0
-                        updateModButtonsUi()
-                    }
+                    onSendKey(primaryVk, primaryMod)
                 } else {
                     fireKeyboardKey(primaryVk)
                 }
@@ -2567,12 +2607,6 @@ class PhoneRemotePanel(
                 layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, w).apply {
                     marginEnd = endMarginPx
                 }
-                attachHeldKey(this, when (bit) {
-                    HidKeyMapper.MOD_SHIFT -> 0x10
-                    HidKeyMapper.MOD_CTRL -> 0x11
-                    HidKeyMapper.MOD_ALT -> 0x12
-                    else -> 0x5B
-                })
             }
             registerModButton(bit, btn)
             return btn
@@ -2865,9 +2899,39 @@ class PhoneRemotePanel(
         return host
     }
 
-    private fun registerModButton(bit: Int, btn: TextView) {
-        val list = modButtons.getOrPut(bit) { mutableListOf() }
-        list.add(btn)
+    private fun registerModButton(bit: Int, btn: TextView, right: Boolean = false) {
+        val vk = ModifierKeys.key(bit, right)
+        val aliases = modButtons.getOrPut(vk) { mutableListOf() }
+        aliases.add(btn)
+        fun transition(pressed: Boolean) {
+            val down = modifiers.touch(vk, pressed) ?: return
+            onSendKeyState(vk, down)
+            updateModButtonsUi(vk)
+        }
+        btn.setOnClickListener {
+            // Accessibility activation has no touch-up; send a single pulse in hold mode.
+            if (modifiers.tapToLock) transition(true) else onSendKey(vk, 0)
+        }
+        btn.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    v.isPressed = true
+                    if (modifiers.tapToLock) v.performClick() else {
+                        modifierContacts.add(btn)
+                        transition(true)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    v.isPressed = false
+                    if (modifierContacts.remove(btn) && aliases.none { it in modifierContacts }) {
+                        transition(false)
+                    }
+                }
+            }
+            true
+        }
     }
 
     fun reportTextProgress(sent: Int, total: Int, error: String?): Boolean {
@@ -2878,6 +2942,7 @@ class PhoneRemotePanel(
 
     private fun showQuickTextDialog() {
         if (textEntryActive) return
+        releaseKeyboardControls()
         val input = EditText(context).apply {
             hint = "输入英文、数字或半角符号"
             minLines = 2
@@ -2987,12 +3052,8 @@ class PhoneRemotePanel(
     }
 
     private fun fireKeyboardKey(vk: Int) {
-        val mod = stickyModMask
-        onSendKey(vk, mod)
-        if (stickyModMask != 0) {
-            stickyModMask = 0
-            updateModButtonsUi()
-        }
+        // The transport combines this with the currently held modifiers; do not consume them.
+        onSendKey(vk, 0)
     }
 
     private val heldUiKeys = mutableSetOf<Int>()
@@ -3020,12 +3081,9 @@ class PhoneRemotePanel(
     }
 
     private fun clearAllEnteredText() {
-        stickyModMask = 0
-        updateModButtonsUi()
-        onSendKey('A'.code, HidKeyMapper.MOD_CTRL)
-        uiHandler.postDelayed({
-            onSendKey(0x08, 0)
-        }, 45L)
+        // A modified Backspace must not unexpectedly become a different select-all chord.
+        if (!modifiers.any) onSendKey('A'.code, HidKeyMapper.MOD_CTRL)
+        onSendKey(0x08, 0)
     }
 
     private fun attachBackspaceBehavior(btn: View) {
@@ -3081,10 +3139,19 @@ class PhoneRemotePanel(
         }
     }
 
-    private fun updateModButtonsUi() {
-        modButtons.forEach { (bit, list) ->
-            val active = (stickyModMask and bit) != 0
+    private fun updateModButtonsUi(changedKey: Int? = null) {
+        modButtons.forEach { (key, list) ->
+            if (changedKey != null && key != changedKey) return@forEach
+            val active = key in modifiers
             for (btn in list) {
+                btn.isSelected = active
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    btn.stateDescription = when {
+                        !modifiers.tapToLock -> if (active) "已按下" else "按住生效"
+                        active -> "已锁定，再点取消"
+                        else -> "点按锁定"
+                    }
+                }
                 btn.background = if (active) {
                     keycap(UiTheme.accentPrimary(), 9)
                 } else {

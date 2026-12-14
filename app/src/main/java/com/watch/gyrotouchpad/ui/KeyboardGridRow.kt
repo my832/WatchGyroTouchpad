@@ -10,7 +10,29 @@ import android.widget.LinearLayout
  * is closer than before, only the end key shrinks. Both changes are real View
  * bounds, so highlights, accessibility, hit targets and glyph centering agree.
  */
-internal class KeyboardGridRow(context: Context) : LinearLayout(context) {
+internal class KeyboardGridRow(
+    context: Context,
+    private val letterBand: LetterBand? = null
+) : LinearLayout(context) {
+    private var baseWeights: FloatArray? = null
+    private var gaps = 0
+
+    private fun updateLetterWeights(reference: Int) {
+        val band = letterBand ?: return
+        if (childCount != band.letters + 4) return
+        val original = baseWeights ?: FloatArray(childCount) { i ->
+            val lp = getChildAt(i).layoutParams as LayoutParams
+            gaps += lp.marginStart + lp.marginEnd
+            lp.weight
+        }.also { baseWeights = it }
+        val scale = band.expansion((reference - gaps) / resources.displayMetrics.density)
+        for (i in original.indices) {
+            // Always derive from the original, including after repeated divider drags.
+            val lp = getChildAt(i).layoutParams as LayoutParams
+            lp.weight = original[i] + scale * band.delta(i)
+        }
+    }
+
     private var gain = 0
     private var loss = 0
 
@@ -34,6 +56,7 @@ internal class KeyboardGridRow(context: Context) : LinearLayout(context) {
         (last as? KeyboardGridRow)?.setEdgeWidths(0, 0)
         val actual = MeasureSpec.getSize(widthMeasureSpec)
         val reference = actual - gain + loss
+        updateLetterWeights(reference)
         if (reference <= 0 || (gain == 0 && loss == 0)) {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
             return

@@ -29,6 +29,8 @@ internal class VolumeKeyPanel(
     context: Context,
     private val selected: VolumeKeyMode,
     private val configured: HidDeviceType,
+    modifierLock: Boolean?,
+    onModifierChanged: (Boolean) -> Unit,
     private val finish: (VolumeKeyMode?) -> Unit
 ) : FrameLayout(context) {
     private val accent = UiTheme.accentText()
@@ -37,6 +39,7 @@ internal class VolumeKeyPanel(
     private val columns = VolumePanelSpec.columns(
         resources.configuration.screenWidthDp, resources.configuration.screenHeightDp, scale
     )
+    private val short = modifierLock != null && columns == 2 && resources.configuration.screenHeightDp < 360
     private val status = label(if (compact) 11 else 12, accent)
     private val hint = label(if (compact) 11 else 13, 0xFFC1CCDD.toInt())
     private val card = ScrollView(context)
@@ -79,7 +82,7 @@ internal class VolumeKeyPanel(
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             val pad = dp(if (compact) 5 else 16)
-            setPadding(pad, dp(if (compact) 0 else 8), pad, pad)
+            setPadding(pad, dp(if (compact || short) 0 else 8), pad, if (short) dp(8) else pad)
             isClickable = true // Do not dismiss when tapping blank space inside the card.
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -108,7 +111,7 @@ internal class VolumeKeyPanel(
         if (compact) content.addView(status)
         content.addView(hint, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
             topMargin = dp(if (compact) 4 else 1)
-            bottomMargin = dp(if (compact) 8 else 14)
+            bottomMargin = dp(if (compact || short) 8 else 14)
         })
         VolumeKeyMode.entries.chunked(columns).forEachIndexed { index, modes ->
             val row = LinearLayout(context).apply { isBaselineAligned = false }
@@ -120,6 +123,12 @@ internal class VolumeKeyPanel(
             content.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
                 if (index > 0) topMargin = dp(if (compact) 5 else 8)
             })
+        }
+        if (modifierLock != null) {
+            content.addView(ModifierModeRow(context, modifierLock, onModifierChanged),
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    topMargin = dp(if (short) 8 else 15)
+                })
         }
         card.apply {
             isVerticalScrollBarEnabled = false
@@ -166,9 +175,9 @@ internal class VolumeKeyPanel(
             }
         }.apply {
             val side = dp(if (compact) 6 else 12)
-            val vert = dp(if (compact) 7 else 10)
+            val vert = dp(if (short) 6 else if (compact) 7 else 10)
             setPadding(side, vert, side, vert)
-            minimumHeight = dp(if (compact) 50 else 66)
+            minimumHeight = dp(if (short) 54 else if (compact) 50 else 66)
             gravity = Gravity.CENTER_VERTICAL
             background = tileBackground(checked)
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
