@@ -6,10 +6,10 @@
 
 ## 选择安装包
 
-| 设备 | 已发布的 4.13.2 安装包 | 适合的场景 |
+| 设备 | 4.13.10 安装包 | 适合的场景 |
 | --- | --- | --- |
-| Android 手机 | [miaokongjianshu-phone](https://github.com/my832/miaokongjianshu/releases/download/v4.13.2/miaokongjianshu-phone-v4.13.2.apk) | 触控板、完整键盘、游戏手柄、演示和自定义快捷键 |
-| 兼容的 Android / Wear OS 手表 | [miaokongjianshu-watch](https://github.com/my832/miaokongjianshu/releases/download/v4.13.2/miaokongjianshu-watch-v4.13.2.apk) | 抬腕移动光标、轻点选中、演示翻页和媒体控制 |
+| Android 手机 | [miaokongjianshu-phone](https://github.com/my832/miaokongjianshu/releases/download/v4.13.10/miaokongjianshu-phone-v4.13.10.apk) | 触控板、完整键盘、游戏手柄、演示和自定义快捷键 |
+| 兼容的 Android / Wear OS 手表 | [miaokongjianshu-watch](https://github.com/my832/miaokongjianshu/releases/download/v4.13.10/miaokongjianshu-watch-v4.13.10.apk) | 抬腕移动光标、轻点选中、演示翻页和媒体控制 |
 
 需要 Android 9 或以上版本、陀螺仪和支持经典蓝牙 HID Device 的系统。电脑端使用系统蓝牙配对，无需额外安装接收程序。部分厂商会限制 HID 功能，系统版本达到要求仍可能无法连接。
 
