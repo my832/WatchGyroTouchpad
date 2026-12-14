@@ -1,5 +1,6 @@
 package com.watch.gyrotouchpad.ui
 
+import android.animation.ValueAnimator
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Canvas
@@ -21,6 +22,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.animation.DecelerateInterpolator
 import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.EditText
@@ -99,7 +101,10 @@ class PhoneRemotePanel(
     private var reportProgress: ((Int, Int, String?) -> Unit)? = null
     private val volumeShortcutBtn: TextView
     private val gyroToggleBtn: TextView
-    private val tabBar: LinearLayout
+    private val tabBar: FrameLayout
+    private val tabPill: View
+    private val slideEase = DecelerateInterpolator(1.65f)
+    private val landscapeVolumeBtn: TextView
 
     private val landscapeTopBar: LinearLayout
     private val landscapeStatusDot: View
@@ -121,18 +126,29 @@ class PhoneRemotePanel(
     private var safeTopInsetPx = 0
     private var safeLeftInsetPx = 0
     private var safeRightInsetPx = 0
-    private var keyboardLeftInsetPx = 0
-    private var keyboardRightInsetPx = 0
+    private var leftEdge = LandscapeEdge()
+    private var rightEdge = LandscapeEdge()
 
     private fun portraitTopPaddingPx(): Int = maxOf(dp(40), safeTopInsetPx + dp(10))
     private fun landscapeLeftPaddingPx(): Int = maxOf(dp(6), safeLeftInsetPx + dp(4))
     private fun landscapeRightPaddingPx(): Int = maxOf(dp(14), safeRightInsetPx + dp(4))
 
-    // The wheel starts exactly at the usable edge; only the toolbar needs its old corner gutter.
     private fun applyLandscapeKeyboardPadding() {
-        val toolbarGutter = (landscapeLeftPaddingPx() - keyboardLeftInsetPx).coerceAtLeast(0)
-        landscapeTopBar.setPadding(toolbarGutter + dp(4), 0, dp(8), 0)
-        setPadding(keyboardLeftInsetPx, dp(8), maxOf(landscapeRightPaddingPx(), keyboardRightInsetPx), dp(5))
+        // Keep a full 32dp of uninterrupted scroll surface past the camera. The rest of
+        // the wheel extends to the physical edge, including above/below a camera island.
+        val railWidth = dp(32) + leftEdge.extraWheelPx
+        landscapeScrollWheel?.let { wheel ->
+            if (wheel.layoutParams.width != railWidth) {
+                wheel.layoutParams = wheel.layoutParams.apply { width = railWidth }
+            }
+        }
+        val keyRight = (landscapeRightPaddingPx() - rightEdge.protectedPx).coerceAtLeast(0)
+        keyboardLandscapeView.setPadding(0, 0, keyRight, 0)
+        landscapeTopBar.setPadding(
+            maxOf(dp(10), leftEdge.toolbarInsetPx + dp(8)), 0,
+            maxOf(dp(22), rightEdge.toolbarInsetPx + dp(12)), 0
+        )
+        setPadding(leftEdge.protectedPx, dp(8), rightEdge.protectedPx, dp(5))
     }
 
     // 触控板 3D 滚轮 & 横屏键盘左侧滚轮
@@ -220,22 +236,33 @@ class PhoneRemotePanel(
                 val cutoutTop = cutout?.safeInsetTop ?: 0
                 val cutoutLeft = cutout?.safeInsetLeft ?: 0
                 val cutoutRight = cutout?.safeInsetRight ?: 0
-                // Insets already include overlapping system bars; never add them to the notch.
-                val left: Int
-                val right: Int
+                val leftBar: Int
+                val rightBar: Int
+                val waterfallLeft: Int
+                val waterfallRight: Int
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val bars = insets.getInsets(WindowInsets.Type.systemBars())
-                    left = maxOf(cutoutLeft, bars.left)
-                    right = maxOf(cutoutRight, bars.right)
+                    val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.mandatorySystemGestures())
+                    leftBar = bars.left
+                    rightBar = bars.right
+                    waterfallLeft = cutout?.waterfallInsets?.left ?: 0
+                    waterfallRight = cutout?.waterfallInsets?.right ?: 0
                 } else {
                     @Suppress("DEPRECATION")
-                    left = maxOf(cutoutLeft, insets.systemWindowInsetLeft)
+                    leftBar = insets.systemWindowInsetLeft
                     @Suppress("DEPRECATION")
-                    right = maxOf(cutoutRight, insets.systemWindowInsetRight)
+                    rightBar = insets.systemWindowInsetRight
+                    waterfallLeft = 0
+                    waterfallRight = 0
                 }
-                var changed = left != keyboardLeftInsetPx || right != keyboardRightInsetPx
-                keyboardLeftInsetPx = left
-                keyboardRightInsetPx = right
+                val rects = cutout?.boundingRects.orEmpty()
+                val widthPx = resources.displayMetrics.widthPixels
+                val leftTop = rects.filter { it.left < cutoutLeft }.minOfOrNull { it.top }
+                val rightTop = rects.filter { it.right > widthPx - cutoutRight }.minOfOrNull { it.top }
+                val left = LandscapeEdge.resolve(leftBar, waterfallLeft, cutoutLeft, leftTop, dp(50))
+                val right = LandscapeEdge.resolve(rightBar, waterfallRight, cutoutRight, rightTop, dp(50))
+                var changed = left != leftEdge || right != rightEdge
+                leftEdge = left
+                rightEdge = right
                 if (cutoutTop != safeTopInsetPx) {
                     safeTopInsetPx = cutoutTop
                     changed = true
@@ -391,10 +418,22 @@ class PhoneRemotePanel(
 
         // Keep the same controls on narrow landscape displays.
         val narrowLandscape = with(resources.configuration) {
-            maxOf(screenWidthDp, screenHeightDp) < 640 || fontScale > 1.2f
+            maxOf(screenWidthDp, screenHeightDp) < 700 || fontScale > 1.2f
         }
         // ========== 横屏极简顶部条（仅横屏键盘/手柄时显示） ==========
+        fun toolSlot(widthDp: Int, compactWeight: Float, last: Boolean = false) = LayoutParams(
+            if (narrowLandscape) 0 else dp(widthDp), ViewGroup.LayoutParams.MATCH_PARENT,
+            if (narrowLandscape) compactWeight else 0f
+        ).apply { if (!last) marginEnd = dp(if (narrowLandscape) 4 else 6) }
+
+        fun TextView.fitToolLabel(maxSp: Int) {
+            gravity = Gravity.CENTER
+            maxLines = 1
+            setPadding(dp(2), 0, dp(2), 0)
+            setAutoSizeTextTypeUniformWithConfiguration(8, maxSp, 1, TypedValue.COMPLEX_UNIT_SP)
+        }
         landscapeTopBar = LinearLayout(context).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
@@ -417,21 +456,20 @@ class PhoneRemotePanel(
             onLeftHoldChanged = onLeftHoldChanged,
             onLongPressCue = onLongPressCue
         ).apply {
-            compactButtonLabel = "鼠标键"
+            compactButtonLabel = "鼠标区"
+            contentDescription = "屏幕鼠标区，轻点左键，长按松手右键"
             visibility = View.GONE
-            layoutParams = LayoutParams(dp(if (narrowLandscape) 64 else 116), ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                marginEnd = dp(6)
-            }
+            layoutParams = toolSlot(100, 1.0f)
         }.also { landscapeTopBar.addView(it) }
 
         val landStatusPill = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = pillDrawable(COLOR_SURFACE, dp(18))
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            layoutParams = LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                marginEnd = dp(6)
-            }
+            val pad = dp(if (narrowLandscape) 4 else 10)
+            setPadding(pad, dp(4), pad, dp(4))
+            gravity = Gravity.CENTER
+            layoutParams = toolSlot(118, 1.22f)
             setOnClickListener { onOpenBtPicker() }
         }
         landscapeStatusDot = View(context).apply {
@@ -444,7 +482,7 @@ class PhoneRemotePanel(
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
-            maxWidth = dp(if (narrowLandscape) 55 else 96)
+            maxWidth = dp(if (narrowLandscape) 58 else 86)
             ellipsize = TextUtils.TruncateAt.END
         }
         landStatusPill.addView(landscapeStatusDot)
@@ -456,11 +494,8 @@ class PhoneRemotePanel(
             textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setPadding(dp(if (narrowLandscape) 6 else 10), 0, dp(if (narrowLandscape) 6 else 10), 0)
-            layoutParams = LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            ).apply { marginEnd = dp(6) }
+            fitToolLabel(12)
+            layoutParams = toolSlot(56, 0.88f)
             setOnClickListener {
                 if (activeTab == 2) {
                     setPresenterGyroEnabled(!presenterGyroEnabled)
@@ -472,7 +507,17 @@ class PhoneRemotePanel(
             }
         }.also { landscapeTopBar.addView(it) }
 
-        landscapeTopBar.addView(View(context).apply {
+        landscapeVolumeBtn = TextView(context).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(COLOR_TEXT_PRIMARY)
+            fitToolLabel(12)
+            background = pillDrawable(COLOR_SURFACE_VARIANT, dp(18))
+            layoutParams = toolSlot(100, 1.5f)
+            setOnClickListener { onSelectVolumeKeyMode(this) }
+        }
+        landscapeTopBar.addView(landscapeVolumeBtn)
+
+        if (!narrowLandscape) landscapeTopBar.addView(View(context).apply {
             layoutParams = LayoutParams(0, 1, 1f)
         })
 
@@ -484,13 +529,12 @@ class PhoneRemotePanel(
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            minWidth = dp(if (narrowLandscape) 60 else 86)
-            background = pillDrawable(COLOR_SURFACE_VARIANT, dp(18))
-            setPadding(dp(if (narrowLandscape) 6 else 16), 0, dp(if (narrowLandscape) 6 else 16), 0)
-            layoutParams = LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            ).apply { marginEnd = dp(6) }
+            background = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_selected), UiTheme.segmentedActiveDrawable(dp(18).toFloat()))
+                addState(intArrayOf(), pillDrawable(COLOR_SURFACE_VARIANT, dp(18)))
+            }
+            fitToolLabel(13)
+            layoutParams = toolSlot(82, 0.92f)
             setOnClickListener { setLandscapeTouchpadOpen(!isLandscapeTouchpadOpen) }
         }
         landscapeTopBar.addView(landscapeTouchpadBtn)
@@ -502,11 +546,8 @@ class PhoneRemotePanel(
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             background = pillDrawable(COLOR_SURFACE_VARIANT, dp(18))
-            setPadding(dp(if (narrowLandscape) 6 else 12), 0, dp(if (narrowLandscape) 6 else 12), 0)
-            layoutParams = LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            ).apply { marginEnd = dp(6) }
+            fitToolLabel(12)
+            layoutParams = toolSlot(70, 1.1f)
             setOnClickListener { showQuickTextDialog() }
         }
         landscapeTopBar.addView(landscapeInputBtn)
@@ -522,18 +563,14 @@ class PhoneRemotePanel(
             } else {
                 pillDrawable(COLOR_CYAN, dp(18))
             }
-            setPadding(dp(if (narrowLandscape) 6 else 12), 0, dp(if (narrowLandscape) 6 else 12), 0)
-            layoutParams = LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
+            fitToolLabel(12)
+            layoutParams = toolSlot(60, 0.96f, last = true)
             setOnClickListener { onToggleLandscape(false) }
         })
         addView(landscapeTopBar)
 
         // ========== 2. 顶部页签切换栏（内凹暗槽 + 浮起玻璃胶囊） ==========
-        tabBar = LinearLayout(context).apply {
-            orientation = HORIZONTAL
+        tabBar = FrameLayout(context).apply {
             background = UiTheme.segmentedTrackDrawable(dp(18).toFloat())
             setPadding(dp(3), dp(3), dp(3), dp(3))
             layoutParams = LayoutParams(
@@ -544,6 +581,22 @@ class PhoneRemotePanel(
                 bottomMargin = dp(7)
             }
         }
+        // Move one persistent capsule behind stationary labels. No per-frame measurement.
+        tabPill = View(context).apply {
+            background = UiTheme.segmentedActiveDrawable(dp(15).toFloat())
+            pivotX = 0f
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            layoutParams = FrameLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.LEFT)
+        }
+        tabBar.addView(tabPill)
+        val tabLabelsRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
+                if (l != oldL || r != oldR) moveTabPill(false)
+            }
+        }
+        tabBar.addView(tabLabelsRow)
         val tabLabels = listOf("触控板", "键盘", "手柄", "遥控", "翻页笔", "自定义")
         tabLabels.forEachIndexed { idx, label ->
             val btn = TextView(context).apply {
@@ -552,6 +605,7 @@ class PhoneRemotePanel(
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 maxLines = 1
+                setTextColor(COLOR_TEXT_SECONDARY)
                 layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
                 setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, TypedValue.COMPLEX_UNIT_SP)
                 (layoutParams as LayoutParams).weight = if (label.length == 3) 1.2f else 1f
@@ -563,7 +617,7 @@ class PhoneRemotePanel(
                 }
             }
             tabButtons.add(btn)
-            tabBar.addView(btn)
+            tabLabelsRow.addView(btn)
         }
         addView(tabBar)
 
@@ -615,7 +669,7 @@ class PhoneRemotePanel(
         val compactTitle = title
             .removePrefix("蓝牙已连: ")
             .removePrefix("正在连接: ")
-            .replace("未连接电脑 · 点击选择设备", "连接蓝牙")
+            .replace("未连接电脑 · 点击选择设备", "未连接")
         val shortType = when {
             deviceTypeShortLabel.contains("手柄") -> "手柄"
             deviceTypeShortLabel.contains("触") -> "触屏"
@@ -633,7 +687,15 @@ class PhoneRemotePanel(
         } else compactTitle
         statusText.contentDescription = title
         landscapeStatusDot.background = circleDrawable(dotColor)
-        landscapeStatusText.text = compactTitle
+        val landscapeLabel = when (compactTitle) {
+            "点击授予蓝牙权限" -> "授权蓝牙"
+            "点击开启蓝牙" -> "开启蓝牙"
+            "经典 HID 启动失败 · 点击重试" -> "点击重试"
+            "蓝牙服务已停止 · 点击启动" -> "启动蓝牙"
+            else -> compactTitle
+        }
+        if (landscapeStatusText.text != landscapeLabel) landscapeStatusText.text = landscapeLabel
+        landscapeStatusText.contentDescription = title
         customGamepadView.setNativeMode(shortType == "手柄")
         gamepadSupportsMouse = shortType != "触屏"
         customGamepadView.setFullscreenMovementEnabled(isGamepadFullscreen && gamepadSupportsMouse)
@@ -642,6 +704,14 @@ class PhoneRemotePanel(
     }
 
     fun updateVolumeKeyHint(mode: VolumeKeyMode) {
+        val target = when (mode) {
+            VolumeKeyMode.OFF -> "系统"
+            VolumeKeyMode.PC_VOLUME -> "电脑"
+            VolumeKeyMode.PPT_SLIDES -> "翻页"
+            VolumeKeyMode.MOUSE_BUTTONS -> "鼠标"
+        }
+        landscapeVolumeBtn.text = "音量键 · $target"
+        landscapeVolumeBtn.contentDescription = "实体音量键：${mode.label}，点按设置"
         volumeShortcutBtn.contentDescription = "音量键：${mode.label}，点按设置，长按切换设备类型"
         volBindHintText.text = "音量键：${mode.shortLabel}"
         volBindHintText.contentDescription = "手机音量键：${mode.label}，点击选择"
@@ -770,24 +840,25 @@ class PhoneRemotePanel(
     }
 
     fun setLandscapeTouchpadOpen(open: Boolean) {
+        if (isLandscapeTouchpadOpen == open) return
         isLandscapeTouchpadOpen = open
         if (this::landscapeTouchpadContainer.isInitialized) {
-            landscapeTouchpadContainer.showWithTransition(open, animateEntrance = true, horizontalDp = 7f)
+            landscapeTouchpadContainer.showSliding(open, 7)
         }
         if (this::landscapeTouchpadDivider.isInitialized) {
             landscapeTouchpadDivider.visibility = if (open) View.VISIBLE else View.GONE
         }
-        if (open) {
-            landscapeTouchpadBtn.background = UiTheme.segmentedActiveDrawable(dp(18).toFloat())
-            landscapeTouchpadBtn.setTextColor(if (UiTheme.isGlassActive) UiTheme.accentText() else Color.parseColor("#001E2B"))
-        } else {
-            setLandscapeTouchpadExpanded(false)
-            landscapeTouchpadBtn.background = pillDrawable(COLOR_SURFACE_VARIANT, dp(18))
-            landscapeTouchpadBtn.setTextColor(COLOR_TEXT_PRIMARY)
-        }
+        landscapeTouchpadBtn.isSelected = open
+        landscapeTouchpadBtn.setTextColor(when {
+            !open -> COLOR_TEXT_PRIMARY
+            UiTheme.isGlassActive -> UiTheme.accentText()
+            else -> 0xff001e2b.toInt()
+        })
+        if (!open) setLandscapeTouchpadExpanded(false)
     }
 
     private fun setLandscapeTouchpadExpanded(expanded: Boolean) {
+        if (isLandscapeTouchpadExpanded == expanded) return
         isLandscapeTouchpadExpanded = expanded
         if (!this::landscapePadExpandBtn.isInitialized) return
         landscapePadExpandBtn.expanded = expanded
@@ -867,46 +938,66 @@ class PhoneRemotePanel(
     }
 
     private fun updateLandscapeAirClickVisibility() {
+        // This touch button still works with motion disabled. Do not shift the entire toolbar.
         landscapeAirClickPad?.visibility =
-            if (isLandscapeMode && !isGamepadFullscreen && activeTab == 3 && isGyroEnabled) View.VISIBLE else View.GONE
+            if (isLandscapeMode && !isGamepadFullscreen && activeTab == 3) View.VISIBLE else View.GONE
     }
 
     private fun updateGyroToggleUi() {
-        val activeBg = UiTheme.accentPrimary()
-        val activeFg = UiTheme.onAccentText()
-        if (if (activeTab == 2) presenterGyroEnabled else isGyroEnabled) {
-            gyroToggleBtn.text = "体感开"
-            gyroToggleBtn.setTextColor(activeFg)
-            gyroToggleBtn.background = pillDrawable(activeBg, dp(13))
-            landscapeTopGyroBtn?.let {
-                it.text = "体感开"
-                it.setTextColor(activeFg)
-                it.background = pillDrawable(activeBg, dp(18))
+        val enabled = if (activeTab == 2) presenterGyroEnabled else isGyroEnabled
+        val label = if (enabled) "体感开" else "体感关"
+        fun render(button: TextView, radius: Int) {
+            // Install each button's state background once, not again on every sensor toggle.
+            if (button.background !is StateListDrawable) {
+                button.background = StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_selected), pillDrawable(UiTheme.accentPrimary(), dp(radius)))
+                    addState(intArrayOf(), pillDrawable(COLOR_SURFACE_VARIANT, dp(radius)))
+                }
+            } else if (button.isSelected == enabled && button.text == label) {
+                return
             }
-            if (this::landscapeGyroToggleBtn.isInitialized) {
-                landscapeGyroToggleBtn.text = "体感开"
-                landscapeGyroToggleBtn.setTextColor(activeFg)
-                landscapeGyroToggleBtn.background = pillDrawable(activeBg, dp(9))
-            }
-        } else {
-            gyroToggleBtn.text = "体感关"
-            gyroToggleBtn.setTextColor(COLOR_TEXT_SECONDARY)
-            gyroToggleBtn.background = pillDrawable(COLOR_SURFACE_VARIANT, dp(13))
-            landscapeTopGyroBtn?.let {
-                it.text = "体感关"
-                it.setTextColor(COLOR_TEXT_SECONDARY)
-                it.background = pillDrawable(COLOR_SURFACE_VARIANT, dp(18))
-            }
-            if (this::landscapeGyroToggleBtn.isInitialized) {
-                landscapeGyroToggleBtn.text = "体感关"
-                landscapeGyroToggleBtn.setTextColor(COLOR_TEXT_SECONDARY)
-                landscapeGyroToggleBtn.background = pillDrawable(COLOR_SURFACE_VARIANT, dp(9))
-            }
+            button.isSelected = enabled
+            if (button.text != label) button.text = label
+            button.setTextColor(if (enabled) UiTheme.onAccentText() else COLOR_TEXT_SECONDARY)
         }
+        render(gyroToggleBtn, 13)
+        landscapeTopGyroBtn?.let { render(it, 18) }
+        if (this::landscapeGyroToggleBtn.isInitialized) render(landscapeGyroToggleBtn, 9)
         updateLandscapeAirClickVisibility()
     }
 
+    private fun moveTabPill(animated: Boolean) {
+        val target = tabButtons[tabOrder.indexOf(activeTab)]
+        if (target.width <= 0 || tabPill.width <= 0) return
+        val x = target.left.toFloat()
+        val scale = target.width.toFloat() / tabPill.width
+        tabPill.animate().cancel()
+        if (animated && tabBar.isShown && ValueAnimator.areAnimatorsEnabled()) {
+            tabPill.animate().translationX(x).scaleX(scale).setDuration(155L).setInterpolator(slideEase).start()
+        } else {
+            tabPill.translationX = x
+            tabPill.scaleX = scale
+        }
+    }
+
+    // Avoid allocating a translucent layer for an entire complex panel during every switch.
+    private fun View.showSliding(show: Boolean, offsetDp: Int) {
+        val target = if (show) View.VISIBLE else View.GONE
+        if (visibility == target) return
+        animate().cancel()
+        visibility = target
+        if (show && isAttachedToWindow && ValueAnimator.areAnimatorsEnabled()) {
+            translationX = offsetDp * density
+            animate().translationX(0f).setDuration(145L).setInterpolator(slideEase).start()
+        } else {
+            translationX = 0f
+        }
+    }
+
     private fun selectTab(index: Int) {
+        val nextPosition = tabOrder.indexOf(index)
+        if (index == activeTab && tabButtons[nextPosition].isSelected) return
+        val wasTracking = shouldTrackGyroNow
         if (index != activeTab) releaseHeldControls()
         if (isGamepadFullscreen && index != 4) {
             onToggleGamepadFullscreen(false)
@@ -922,29 +1013,29 @@ class PhoneRemotePanel(
         activeTab = index
         isGyroEnabled = gyroEnabledByTab[index]
         if (index == 2) presenterGyroEnabled = gyroEnabledByTab[index]
-        updateGyroToggleUi()
+        val changed = index != previousTab
+        if (!changed || wasTracking != shouldTrackGyroNow) updateGyroToggleUi()
         val showKbdActions = isLandscapeMode && !isGamepadFullscreen && index == 3
         landscapeTouchpadBtn.visibility = if (showKbdActions) View.VISIBLE else View.GONE
         landscapeInputBtn.visibility = if (showKbdActions) View.VISIBLE else View.GONE
         updateLandscapeAirClickVisibility()
-        tabButtons.forEachIndexed { i, btn ->
-            btn.isSelected = tabOrder[i] == index
-            if (btn.isSelected) {
-                if (previousTab != index) btn.animatePanelIn()
-                btn.background = UiTheme.segmentedActiveDrawable(dp(15).toFloat())
-                btn.setTextColor(if (UiTheme.isGlassActive) UiTheme.accentText() else Color.parseColor("#001E2B"))
-            } else {
-                btn.background = null
-                btn.setTextColor(COLOR_TEXT_SECONDARY)
-            }
+        val previousPosition = tabOrder.indexOf(previousTab)
+        if (changed) {
+            tabButtons[previousPosition].isSelected = false
+            tabButtons[previousPosition].setTextColor(COLOR_TEXT_SECONDARY)
         }
-        tabPages.forEachIndexed { i, page ->
-            page.showWithTransition(
-                show = i == index, animateEntrance = index != previousTab,
-                horizontalDp = if (tabOrder.indexOf(index) > tabOrder.indexOf(previousTab)) 16f else -16f
-            )
+        tabButtons[nextPosition].isSelected = true
+        tabButtons[nextPosition].setTextColor(if (UiTheme.isGlassActive) UiTheme.accentText() else Color.parseColor("#001E2B"))
+        moveTabPill(changed)
+        if (changed) {
+            // Animate only the top indicator. A sliding full-screen keyboard costs a
+            // full-frame composite and moves the keys while the user is already tapping.
+            tabPages[previousTab].visibility = View.GONE
+            tabPages[index].visibility = View.VISIBLE
+        } else {
+            tabPages.forEachIndexed { i, page -> page.visibility = if (i == index) View.VISIBLE else View.GONE }
         }
-        onToggleGyro(shouldTrackGyroNow)
+        if (!changed || wasTracking != shouldTrackGyroNow) onToggleGyro(shouldTrackGyroNow)
     }
 
     // ---------- Tab 1: 极简磨砂触控板 + 侧边一键回中 + 3D 滚轮 + 单右键 ----------
@@ -1865,6 +1956,7 @@ class PhoneRemotePanel(
             onScrollTick = onScrollTick
         ).apply {
             scrollSensitivity = this@PhoneRemotePanel.scrollSensitivity
+            contentDescription = "竖向滚轮，上下滑动滚屏，轻点鼠标中键"
             layoutParams = LayoutParams(dp(32), ViewGroup.LayoutParams.MATCH_PARENT).apply {
                 marginEnd = dp(3)
             }

@@ -1,5 +1,6 @@
 package com.watch.gyrotouchpad.ui
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -51,15 +52,16 @@ class TouchpadView(
         strokeCap = Paint.Cap.ROUND
         strokeWidth = dp(2.1f)
     }
-    private val touchGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
+    private val touchTrail = TouchTrail(dp(.85f))
+    private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
     }
+    private val rippleBounds = RectF()
     private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = dp(2.4f)
-    }
-    private val rippleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
+        strokeWidth = dp(2.35f)
+        strokeCap = Paint.Cap.ROUND
     }
     private val statusBadgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -103,7 +105,8 @@ class TouchpadView(
             invalidate()
         }
 
-    private var lastTouchSlideMs = 0L
+    private var motionFeedback = true
+    private var tracing = false
     private var rippleStartMs = 0L
     private var rippleX = -1f
     private var rippleY = -1f
@@ -166,6 +169,8 @@ class TouchpadView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        touchTrail.clear()
+        tracing = false
         if (w <= 0 || h <= 0) {
             dotGridPoints = FloatArray(0)
             return
@@ -195,6 +200,13 @@ class TouchpadView(
 
     /** No delayed hold, click or residual finger can leak to the next page/host. */
     fun cancelInteraction() {
+        tracing = false
+        if (touchTrail.size > 0 || rippleStartMs != 0L) {
+            touchTrail.clear()
+            rippleStartMs = 0L
+            feedbackText = null
+            postInvalidateOnAnimation()
+        }
         removeCallbacks(longPressRunnable)
         releaseLeftHoldIfActive(showFeedback = false)
         pair.cancel()
@@ -273,11 +285,45 @@ class TouchpadView(
         rippleY = y
         rippleStartMs = SystemClock.uptimeMillis()
         postInvalidateOnAnimation()
+        // A stationary badge needs one expiry redraw, not a continuous animation loop.
+        if (compactButtonLabel != null || !motionFeedback) postInvalidateDelayed(345L)
+    }
+
+    private fun trackTouch(event: MotionEvent) {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            motionFeedback = ValueAnimator.areAnimatorsEnabled()
+            tracing = motionFeedback && compactButtonLabel == null
+            val hadLine = touchTrail.size > 1
+            touchTrail.clear()
+            if (tracing) touchTrail.append(event.x, event.y, event.eventTime)
+            if (hadLine) postInvalidateOnAnimation()
+        } else if (tracing) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                    // Read samples without intercepting or altering any input, including batched motion.
+                    var changed = false
+                    for (h in 0 until event.historySize) {
+                        if (touchTrail.append(event.getHistoricalX(h), event.getHistoricalY(h), event.getHistoricalEventTime(h))) {
+                            changed = true
+                        }
+                    }
+                    if (touchTrail.append(event.x, event.y, event.eventTime)) changed = true
+                    if (changed && touchTrail.size > 1) postInvalidateOnAnimation()
+                    if (event.actionMasked == MotionEvent.ACTION_UP) tracing = false
+                }
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
+                    tracing = false
+                    if (touchTrail.size > 1) postInvalidateOnAnimation()
+                    touchTrail.clear()
+                }
+            }
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val now = SystemClock.uptimeMillis()
         val isCompactBtn = compactButtonLabel != null
+        trackTouch(event)
         if (absoluteTouchMode && width > 0 && height > 0) {
             // The descriptor advertises a single contact. Never jump to finger #2.
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -381,7 +427,6 @@ class TouchpadView(
                             isDragging = true
                             lastTouchX = event.x
                             lastTouchY = event.y
-                            lastTouchSlideMs = now
                             triggerFeedback("拖拽中...", Color.parseColor("#34D399"), event.x, event.y)
                         }
                         return true
@@ -391,7 +436,6 @@ class TouchpadView(
                         if (hypot(event.x - longPressAnchorX, event.y - longPressAnchorY) >= dragStartSlopPx) {
                             lastTouchX = event.x
                             lastTouchY = event.y
-                            lastTouchSlideMs = now
                             beginDrag()
                         }
                         return true
@@ -403,8 +447,6 @@ class TouchpadView(
                         if (abs(dx) >= 1 || abs(dy) >= 1) {
                             lastTouchX += dx / gain
                             lastTouchY += dy / gain
-                            lastTouchSlideMs = now
-                            postInvalidateOnAnimation()
                             onTouchMoveDelta?.invoke(dx, dy)
                             onGyroDelta(dx, dy)
                         }
@@ -429,8 +471,6 @@ class TouchpadView(
                         if (abs(dx) >= 1 || abs(dy) >= 1) {
                             lastTouchX += dx / gain
                             lastTouchY += dy / gain
-                            lastTouchSlideMs = now
-                            postInvalidateOnAnimation()
                             onTouchMoveDelta?.invoke(dx, dy)
                             onGyroDelta(dx, dy)
                         }
@@ -536,7 +576,6 @@ class TouchpadView(
                     strokeColor = rippleColor
                     textColor = rippleColor
                     displayText = feedbackText ?: btnLabel
-                    postInvalidateOnAnimation()
                 }
                 else -> {
                     fillColor = if (UiTheme.isGlassActive) Color.parseColor("#2A2A2E") else Color.parseColor("#132033")
@@ -626,44 +665,38 @@ class TouchpadView(
         val effectsClipSave = canvas.save()
         canvas.clipPath(frameClipPath)
 
-        // 3. 仅在手指滑动期间显示跟随指尖的淡光晕，停手即消隐
-        val slideElapsed = now - lastTouchSlideMs
-        if (lastTouchSlideMs > 0L && slideElapsed < 240L && (movedBeyondSlop || isDragging)) {
-            val a = ((1f - slideElapsed / 240f) * 58f).toInt().coerceIn(0, 255)
-            touchGlowPaint.color = if (isDragging) {
-                Color.argb(a, 52, 211, 153)
-            } else {
-                Color.argb(a, 56, 189, 248)
+        // A medium-weight, short taper replaces the solid disc. All strokes stay inside the pad.
+        if (motionFeedback && touchTrail.size > 1) {
+            touchTrail.trim(now)
+            trailPaint.color = if (isDragging) 0xff34d399.toInt() else 0xff38bdf8.toInt()
+            for (i in 1 until touchTrail.size) {
+                val strength = touchTrail.strength(i, now)
+                trailPaint.strokeWidth = dp(.95f + 1.55f * strength)
+                trailPaint.alpha = (218 * strength).toInt()
+                canvas.drawLine(touchTrail.x(i - 1), touchTrail.y(i - 1), touchTrail.x(i), touchTrail.y(i), trailPaint)
             }
-            canvas.drawCircle(lastTouchX, lastTouchY, dp(28f), touchGlowPaint)
-            needNextFrame = true
+            needNextFrame = touchTrail.size > 1
         }
 
-        // 4. 在实际按压坐标处展开点击波纹（不再居中画固定圆/点）
+        // A tap sends four small arcs out from the actual contact. No large glow or filled circle.
         val elapsed = now - rippleStartMs
-        if (rippleStartMs > 0L && elapsed < 380L) {
-            val progress = elapsed / 380f
-            val alpha = ((1f - progress) * 200).toInt().coerceIn(0, 255)
+        if (rippleStartMs > 0L && elapsed < 330L) {
+            val progress = if (motionFeedback) elapsed / 330f else 0f
+            val alpha = ((1f - progress) * 220).toInt().coerceIn(0, 255)
             val rx = if (rippleX in 0f..width.toFloat()) rippleX else cx
             val ry = if (rippleY in 0f..height.toFloat()) rippleY else height * 0.46f
-
-            rippleFillPaint.color = Color.argb(
-                (alpha * 0.22f).toInt(),
-                Color.red(rippleColor),
-                Color.green(rippleColor),
-                Color.blue(rippleColor)
-            )
-            val radius = dp(12f + progress * 46f)
-            canvas.drawCircle(rx, ry, radius, rippleFillPaint)
-
-            ripplePaint.color = Color.argb(
-                alpha,
-                Color.red(rippleColor),
-                Color.green(rippleColor),
-                Color.blue(rippleColor)
-            )
-            canvas.drawCircle(rx, ry, radius, ripplePaint)
-
+            if (motionFeedback) {
+                val ease = progress * (2f - progress)
+                val radius = dp(7f + 20f * ease)
+                rippleBounds.set(rx - radius, ry - radius, rx + radius, ry + radius)
+                ripplePaint.color = rippleColor
+                ripplePaint.alpha = alpha
+                val sweep = 63f - 24f * ease
+                for (i in 0..3) {
+                    canvas.drawArc(rippleBounds, i * 90f + 12f + 18f * ease, sweep, false, ripplePaint)
+                }
+                needNextFrame = true
+            }
             feedbackText?.let { text ->
                 labelPaint.color = Color.argb(
                     alpha,
@@ -672,10 +705,9 @@ class TouchpadView(
                     Color.blue(rippleColor)
                 )
                 val tx = rx.coerceIn(dp(48f), (width - dp(48f)).coerceAtLeast(dp(48f)))
-                val ty = (ry - dp(24f)).coerceIn(dp(28f), (height - dp(28f)).coerceAtLeast(dp(28f)))
+                val ty = (ry - dp(33f)).coerceIn(dp(28f), (height - dp(28f)).coerceAtLeast(dp(28f)))
                 canvas.drawText(text, tx, ty, labelPaint)
             }
-            needNextFrame = true
         } else {
             feedbackText = null
         }

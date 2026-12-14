@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import com.watch.gyrotouchpad.model.HidDeviceType
+import com.watch.gyrotouchpad.model.VolumeKeyRouter
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
@@ -113,6 +114,31 @@ class BluetoothHidMouseManager(
     @Volatile private var reportSession: ReportSession? = null
     @Volatile private var deviceType = initialDeviceType
     @Volatile private var currentButtonMask = 0
+    private val volumeMouse = VolumeMouseSender(
+        heldButtons = { currentButtonMask },
+        send = ::sendCheckedReport,
+        schedule = { delay, run -> mainHandler.postDelayed({ run() }, delay) }
+    )
+
+    /** Use the live report session and its registered descriptor, not a cached host/UI label. */
+    internal val readyReportType: HidDeviceType?
+        get() {
+            val session = reportSession ?: return null
+            if (!active || !isAppRegistered || unregistering || disconnectingHost != null ||
+                registeredType != deviceType || sendExecutor.isShutdown || !hasBluetoothPermission()
+            ) return null
+            if (attempt?.device?.let { it != session.host } == true) return null
+            return registeredType
+        }
+
+    internal fun clickVolumeMouse(action: VolumeKeyRouter.Action, onFailure: () -> Unit) {
+        val type = readyReportType
+        if (type == null || type == HidDeviceType.TOUCHSCREEN) return onFailure()
+        flushCoalescedMove(fromTimer = false)
+        volumeMouse.click(action, onFailure)
+    }
+
+    internal fun cancelVolumeMouse() = volumeMouse.reset(release = true)
 
     private val moveLock = Any()
     private var pendingDx = 0
@@ -718,6 +744,7 @@ class BluetoothHidMouseManager(
 
     private fun clearReportSession() {
         reportSession = null
+        volumeMouse.reset(release = false)
         clearPendingMove()
         currentButtonMask = 0
         pendingLeftDownRunnable?.let(mainHandler::removeCallbacks)
@@ -956,6 +983,10 @@ class BluetoothHidMouseManager(
      */
     @SuppressLint("MissingPermission")
     fun sendTextReport(report: ByteArray, result: (Boolean) -> Unit) {
+        sendCheckedReport(HidKeyMapper.REPORT_ID_KEYBOARD, report, result)
+    }
+
+    private fun sendCheckedReport(reportId: Int, report: ByteArray, result: (Boolean) -> Unit) {
         val session = reportSession
         if (session == null || sendExecutor.isShutdown) {
             mainHandler.post { result(false) }
@@ -965,7 +996,7 @@ class BluetoothHidMouseManager(
             sendExecutor.execute {
                 val accepted = runCatching {
                     reportSession === session && hasBluetoothPermission() &&
-                        session.hid.sendReport(session.host, HidKeyMapper.REPORT_ID_KEYBOARD, report)
+                        session.hid.sendReport(session.host, reportId, report)
                 }.getOrDefault(false)
                 mainHandler.post { result(accepted && reportSession === session) }
             }
@@ -1011,12 +1042,7 @@ class BluetoothHidMouseManager(
     }
 
     private fun sendReport(buttons: Int, dx: Int, dy: Int, wheel: Int) {
-        val report = byteArrayOf(
-            buttons.toByte(),
-            dx.toByte(),
-            dy.toByte(),
-            wheel.toByte()
-        )
+        val report = HidKeyMapper.buildMouseReport(buttons or volumeMouse.mask, dx, dy, wheel)
         sendRawReport(HidKeyMapper.REPORT_ID_MOUSE, report)
     }
 

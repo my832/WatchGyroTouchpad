@@ -1,12 +1,13 @@
 package com.watch.gyrotouchpad.model
 
 /**
- * Own the whole key sequence only when the first DOWN can be delivered to the host.
+ * An explicit mouse binding owns the first DOWN even if the host is unavailable.
  * Repeats and UP must follow that decision even if the connection or mode changes.
  */
 internal class VolumeKeyRouter {
     enum class Action {
-        PASS, CONSUME, LEFT_CLICK, RIGHT_CLICK, VOLUME_UP, VOLUME_DOWN, PREVIOUS_SLIDE, NEXT_SLIDE
+        PASS, CONSUME, NOT_CONNECTED, UNSUPPORTED_DEVICE, LEFT_CLICK, RIGHT_CLICK,
+        VOLUME_UP, VOLUME_DOWN, PREVIOUS_SLIDE, NEXT_SLIDE
     }
 
     private val captured = mutableMapOf<Boolean, Long>()
@@ -23,12 +24,19 @@ internal class VolumeKeyRouter {
         if (captured[up] == downTime) return Action.CONSUME
         if (repeatCount != 0) return Action.PASS
         captured.remove(up)
-        if (!active || !connected || device == HidDeviceType.TOUCHSCREEN) return Action.PASS
-        if (device == HidDeviceType.GAMEPAD && mode != VolumeKeyMode.MOUSE_BUTTONS) return Action.PASS
+        if (!active) return Action.PASS
+        if (mode != VolumeKeyMode.MOUSE_BUTTONS && (!connected || device != HidDeviceType.COMBO_KB_MOUSE)) {
+            return Action.PASS
+        }
 
         val action = when (mode) {
             VolumeKeyMode.OFF -> return Action.PASS
-            VolumeKeyMode.MOUSE_BUTTONS -> if (up) Action.LEFT_CLICK else Action.RIGHT_CLICK
+            VolumeKeyMode.MOUSE_BUTTONS -> when {
+                !connected -> Action.NOT_CONNECTED
+                device == HidDeviceType.TOUCHSCREEN -> Action.UNSUPPORTED_DEVICE
+                up -> Action.LEFT_CLICK
+                else -> Action.RIGHT_CLICK
+            }
             VolumeKeyMode.PC_VOLUME -> if (up) Action.VOLUME_UP else Action.VOLUME_DOWN
             VolumeKeyMode.PPT_SLIDES -> if (up) Action.PREVIOUS_SLIDE else Action.NEXT_SLIDE
         }

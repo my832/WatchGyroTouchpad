@@ -103,6 +103,8 @@ class MainActivity : Activity() {
     private var scanAfterBinding = false
     private var activityResumed = false
     private val volumeKeys = VolumeKeyRouter()
+    private var volumeWarning: Toast? = null
+    private var nextVolumeWarningAt = 0L
 
     private val hidObserver = object : BluetoothHidMouseManager.Observer {
         override fun onStateChanged() {
@@ -339,6 +341,10 @@ class MainActivity : Activity() {
     override fun onPause() {
         activityResumed = false
         volumeKeys.reset()
+        volumeWarning?.cancel()
+        volumeWarning = null
+        nextVolumeWarningAt = 0L
+        hidMouseManager?.cancelVolumeMouse()
         super.onPause()
         stopText("已暂停，请核对电脑端最后一个字符")
         touchpadCanvasView.cancelInteraction()
@@ -381,23 +387,46 @@ class MainActivity : Activity() {
             ScreenPage.HOME, ScreenPage.TOUCHPAD, ScreenPage.WATCH_REMOTE -> true
             else -> false
         }
+        val manager = hidMouseManager
+        val mode = settings.volumeKeyMode
+        val reportType = manager?.readyReportType
+        // Only a resumed control surface receiving the actual key event owns mouse mode.
+        // A hidden editor or a stale focus change after rotation must not unbind the keys.
+        val active = controlPage && activityResumed && !isFinishing && !isDestroyed &&
+            onboardingOverlay?.visibility != View.VISIBLE
         val action = volumeKeys.down(
-            up, event.downTime, event.repeatCount, settings.volumeKeyMode, settings.hidDeviceType,
-            active = controlPage && activityResumed && hasWindowFocus() &&
-                onboardingOverlay?.visibility != View.VISIBLE && currentFocus !is EditText && textJob == null,
-            connected = hidState is HidConnectionState.Connected
+            up, event.downTime, event.repeatCount, mode, reportType ?: settings.hidDeviceType,
+            active = active && (mode == VolumeKeyMode.MOUSE_BUTTONS ||
+                (hasWindowFocus() && currentFocus !is EditText && textJob == null)),
+            connected = reportType != null
         )
         when (action) {
             VolumeAction.PASS -> return super.dispatchKeyEvent(event)
             VolumeAction.CONSUME -> return true
-            VolumeAction.LEFT_CLICK -> dispatchLeftClick()
-            VolumeAction.RIGHT_CLICK -> dispatchRightClick()
+            VolumeAction.NOT_CONNECTED -> return warnVolumeKey("未连接电脑，音量键无法发送鼠标点击")
+            VolumeAction.UNSUPPORTED_DEVICE -> return warnVolumeKey("触屏模式不支持鼠标键，请切换到键鼠模式")
+            VolumeAction.LEFT_CLICK, VolumeAction.RIGHT_CLICK -> {
+                if (manager == null) return warnVolumeKey("未连接电脑，音量键无法发送鼠标点击")
+                manager.clickVolumeMouse(action) {
+                    warnVolumeKey("鼠标点击未完成，请检查蓝牙连接或松开触控按键")
+                }
+            }
             VolumeAction.VOLUME_UP -> dispatchKeyTap(0xAF, 0)
             VolumeAction.VOLUME_DOWN -> dispatchKeyTap(0xAE, 0)
             VolumeAction.PREVIOUS_SLIDE -> dispatchKeyTap(0x21, 0)
             VolumeAction.NEXT_SLIDE -> dispatchKeyTap(0x22, 0)
         }
         triggerFeedback(isLong = false)
+        return true
+    }
+
+    private fun warnVolumeKey(message: String): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (activityResumed && now >= nextVolumeWarningAt) {
+            nextVolumeWarningAt = now + 2500L
+            volumeWarning?.cancel()
+            volumeWarning = Toast.makeText(this, message, Toast.LENGTH_SHORT).also { it.show() }
+        }
         return true
     }
 
@@ -2906,6 +2935,11 @@ class MainActivity : Activity() {
     }
 
     private fun updateSettings(updated: TouchpadSettings) {
+        if (settings.volumeKeyMode != updated.volumeKeyMode) {
+            hidMouseManager?.cancelVolumeMouse()
+            volumeWarning?.cancel()
+            nextVolumeWarningAt = 0L
+        }
         settings = updated
         phoneRemotePanel?.pauseGyroWhileTyping = updated.pauseGyroWhileTyping
         gyroController.settings = updated
@@ -2962,8 +2996,11 @@ class MainActivity : Activity() {
 
     private fun enableFullScreen() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            val attrs = window.attributes
+            if (attrs.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                window.attributes = attrs
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false)

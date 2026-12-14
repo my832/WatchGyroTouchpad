@@ -35,10 +35,12 @@ class VolumeKeyRouterTest {
         assertEquals(Action.LEFT_CLICK, down(time = 56))
     }
 
-    @Test fun noInputCaptureWhenInactiveDisconnectedOrInSystemMode() {
+    @Test fun systemBehaviorForInactivePagesAndUnboundKeys() {
         for (mode in VolumeKeyMode.entries) {
             for (up in listOf(true, false)) {
-                assertEquals(Action.PASS, down(up, mode = mode, connected = false))
+                if (mode != VolumeKeyMode.MOUSE_BUTTONS) {
+                    assertEquals(Action.PASS, down(up, mode = mode, connected = false))
+                }
                 assertEquals(Action.PASS, down(up, mode = mode, active = false))
                 assertEquals(Action.PASS, down(up, mode = VolumeKeyMode.OFF))
                 assertFalse(keys.release(up, 42))
@@ -54,8 +56,23 @@ class VolumeKeyRouterTest {
     }
 
     @Test fun existingSystemPressCannotBeClaimedAfterReconnect() {
-        assertEquals(Action.PASS, down(connected = false))
+        assertEquals(Action.PASS, down(mode = VolumeKeyMode.OFF, connected = false))
         assertEquals(Action.PASS, down(repeats = 1))
+        assertFalse(keys.release(true, 42))
+    }
+
+    @Test fun offlineMouseShowsOneWarningAndNeverChangesSystemVolume() {
+        for (up in listOf(true, false)) {
+            assertEquals(Action.NOT_CONNECTED, down(up = up, connected = false))
+            assertEquals(Action.CONSUME, down(up = up, connected = false, repeats = 1))
+            assertEquals(Action.CONSUME, down(up = up, connected = true, repeats = 2))
+            assertTrue(keys.release(up, 42))
+        }
+        assertEquals(Action.LEFT_CLICK, down(time = 67))
+    }
+
+    @Test fun inactiveMouseKeysRemainLocalEvenWithoutAHost() {
+        assertEquals(Action.PASS, down(connected = false, active = false))
         assertFalse(keys.release(true, 42))
     }
 
@@ -78,7 +95,9 @@ class VolumeKeyRouterTest {
 
     @Test fun onlySendReportsSupportedByTheSelectedDevice() {
         for (mode in VolumeKeyMode.entries) {
-            assertEquals(Action.PASS, down(mode = mode, device = HidDeviceType.TOUCHSCREEN))
+            val expected = if (mode == VolumeKeyMode.MOUSE_BUTTONS) Action.UNSUPPORTED_DEVICE else Action.PASS
+            assertEquals(expected, down(mode = mode, device = HidDeviceType.TOUCHSCREEN))
+            assertEquals(expected == Action.UNSUPPORTED_DEVICE, keys.release(true, 42))
         }
         assertEquals(Action.PASS, down(mode = VolumeKeyMode.PC_VOLUME, device = HidDeviceType.GAMEPAD))
         assertEquals(Action.PASS, down(mode = VolumeKeyMode.PPT_SLIDES, device = HidDeviceType.GAMEPAD))

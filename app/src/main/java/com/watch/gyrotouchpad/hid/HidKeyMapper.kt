@@ -92,6 +92,9 @@ object HidKeyMapper {
     /**
      * 构造 3 字节游戏手柄输入报文 (Report ID 4): [buttons(4-bit), axisX(-127..127), axisY(-127..127)]
      */
+    fun buildMouseReport(buttons: Int, dx: Int = 0, dy: Int = 0, wheel: Int = 0): ByteArray =
+        byteArrayOf(buttons.toByte(), dx.toByte(), dy.toByte(), wheel.toByte())
+
     fun buildGamepadReport(buttonMask: Int, axisX: Int, axisY: Int): ByteArray = byteArrayOf(
         (buttonMask and 0x0F).toByte(),
         axisX.coerceIn(-127, 127).toByte(),
