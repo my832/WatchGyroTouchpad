@@ -15,6 +15,10 @@ internal class KeyboardGridMetrics(density: Float) {
     private val minGrid = px(400)
     private val minEnd = px(22)
 
+    // Preserve the outer split layout and the camera clearance. Only the first
+    // key donates the remaining space, even when a narrow split has no gain.
+    val extraRailGap = px(4) - px(LandscapeEdge.KEY_GAP_DP)
+
     fun referenceEnd(window: Int, splitWeight: Float): Int {
         if (splitWeight <= 0f) return window - rightPadding - boardEnd
         val available = window - shellEnd - rightPadding - divider

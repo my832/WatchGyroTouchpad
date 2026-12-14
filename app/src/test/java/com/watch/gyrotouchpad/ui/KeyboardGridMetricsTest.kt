@@ -6,6 +6,23 @@ import org.junit.Test
 class KeyboardGridMetricsTest {
     private val grid = KeyboardGridMetrics(356 / 160f)
 
+    @Test fun extraGapOnlyUsesSpaceFromTheFirstKey() {
+        assertEquals(5, grid.extraRailGap) // 2048x922, 356dpi: 4px -> 9px
+        val small = KeyboardGridMetrics(1.5f)
+        assertEquals(3, small.extraRailGap) // 854x480: 3px -> 6px
+        for ((metrics, width, start) in listOf(
+            Triple(grid, 1953, 57), Triple(grid, 1335, 57),
+            Triple(small, 789, 39), Triple(small, 528, 39)
+        )) {
+            for (inset in listOf(0, 36, 54)) {
+                val gain = metrics.extendedFirstKey(start, width, inset)
+                val extra = metrics.extraRailGap
+                val newGain = gain - extra
+                assertEquals(width - gain, width - extra - newGain)
+            }
+        }
+    }
+
     @Test fun referenceWidthRecoveredByFirstKeyOnly() {
         assertEquals(2010, grid.referenceEnd(2048, 0f))
         assertEquals(56, grid.leadingGain(57, 2010 - 57))

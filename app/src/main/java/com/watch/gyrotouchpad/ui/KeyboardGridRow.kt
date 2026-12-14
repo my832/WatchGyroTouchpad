@@ -39,7 +39,7 @@ internal class KeyboardGridRow(context: Context) : LinearLayout(context) {
             return
         }
         super.onMeasure(exact(reference), heightMeasureSpec)
-        if (gain > 0) resize(first, gain, 0)
+        if (gain != 0) resize(first, gain, 0)
         if (loss > 0) resize(last, 0, loss)
         setMeasuredDimension(actual, measuredHeight)
     }

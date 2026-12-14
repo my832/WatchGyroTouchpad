@@ -183,11 +183,12 @@ class PhoneRemotePanel(
                 val r = width - paddingRight - rightEdge.clearance(y0, y1, fromRight, gap)
                 // Recover the old cutout margin in the keycap itself, not in the wheel.
                 // Keep the rest of the keys, divider and mini-pad at their original positions.
-                val l = if (row is KeyboardGridRow) paddingLeft else paddingLeft + inset
+                val extra = keyboardGrid.extraRailGap
+                val l = paddingLeft + if (row is KeyboardGridRow) extra else inset
                 if (l >= r) continue
                 val adjusted = row is KeyboardGridRow && row.setEdgeWidths(
-                    keyboardGrid.extendedFirstKey(x + l, r - l, inset),
-                    keyboardGrid.trailingLoss(x + r, r - l - inset, referenceEnd)
+                    keyboardGrid.extendedFirstKey(fromLeft, r - paddingLeft, inset) - extra,
+                    keyboardGrid.trailingLoss(x + r, r - paddingLeft - inset, referenceEnd)
                 )
                 if (adjusted || row.left != l || row.right != r) {
                     row.measure(
@@ -199,7 +200,7 @@ class PhoneRemotePanel(
                 if (row is KeyboardGridRow) {
                     var first = row.getChildAt(0)
                     while (first is KeyboardGridRow) first = first.getChildAt(0)
-                    val space = keyboardGrid.labelInset(first.width, inset)
+                    val space = keyboardGrid.labelInset(first.width, inset - extra)
                     if (space != first.paddingLeft) {
                         first.setPadding(space, first.paddingTop, first.paddingRight, first.paddingBottom)
                     }
