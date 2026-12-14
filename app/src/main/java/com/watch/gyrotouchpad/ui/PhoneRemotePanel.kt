@@ -20,6 +20,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.EditText
@@ -96,7 +97,7 @@ class PhoneRemotePanel(
     private var fineMode = false
     private var comboMode = true
     private var reportProgress: ((Int, Int, String?) -> Unit)? = null
-    private val deviceTypeBtn: TextView
+    private val volumeShortcutBtn: TextView
     private val gyroToggleBtn: TextView
     private val tabBar: LinearLayout
 
@@ -120,10 +121,19 @@ class PhoneRemotePanel(
     private var safeTopInsetPx = 0
     private var safeLeftInsetPx = 0
     private var safeRightInsetPx = 0
+    private var keyboardLeftInsetPx = 0
+    private var keyboardRightInsetPx = 0
 
     private fun portraitTopPaddingPx(): Int = maxOf(dp(40), safeTopInsetPx + dp(10))
     private fun landscapeLeftPaddingPx(): Int = maxOf(dp(6), safeLeftInsetPx + dp(4))
     private fun landscapeRightPaddingPx(): Int = maxOf(dp(14), safeRightInsetPx + dp(4))
+
+    // The wheel starts exactly at the usable edge; only the toolbar needs its old corner gutter.
+    private fun applyLandscapeKeyboardPadding() {
+        val toolbarGutter = (landscapeLeftPaddingPx() - keyboardLeftInsetPx).coerceAtLeast(0)
+        landscapeTopBar.setPadding(toolbarGutter + dp(4), 0, dp(8), 0)
+        setPadding(keyboardLeftInsetPx, dp(8), maxOf(landscapeRightPaddingPx(), keyboardRightInsetPx), dp(5))
+    }
 
     // 触控板 3D 滚轮 & 横屏键盘左侧滚轮
     private lateinit var scrollWheelView: ScrollWheelView
@@ -210,7 +220,22 @@ class PhoneRemotePanel(
                 val cutoutTop = cutout?.safeInsetTop ?: 0
                 val cutoutLeft = cutout?.safeInsetLeft ?: 0
                 val cutoutRight = cutout?.safeInsetRight ?: 0
-                var changed = false
+                // Insets already include overlapping system bars; never add them to the notch.
+                val left: Int
+                val right: Int
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val bars = insets.getInsets(WindowInsets.Type.systemBars())
+                    left = maxOf(cutoutLeft, bars.left)
+                    right = maxOf(cutoutRight, bars.right)
+                } else {
+                    @Suppress("DEPRECATION")
+                    left = maxOf(cutoutLeft, insets.systemWindowInsetLeft)
+                    @Suppress("DEPRECATION")
+                    right = maxOf(cutoutRight, insets.systemWindowInsetRight)
+                }
+                var changed = left != keyboardLeftInsetPx || right != keyboardRightInsetPx
+                keyboardLeftInsetPx = left
+                keyboardRightInsetPx = right
                 if (cutoutTop != safeTopInsetPx) {
                     safeTopInsetPx = cutoutTop
                     changed = true
@@ -222,7 +247,7 @@ class PhoneRemotePanel(
                 }
                 if (changed && !isGamepadFullscreen) {
                     if (isLandscapeMode) {
-                        setPadding(landscapeLeftPaddingPx(), dp(8), landscapeRightPaddingPx(), dp(5))
+                        applyLandscapeKeyboardPadding()
                     } else {
                         setPadding(dp(10), portraitTopPaddingPx(), dp(10), dp(8))
                     }
@@ -327,8 +352,8 @@ class PhoneRemotePanel(
         updateGyroToggleUi()
         topBar.addView(gyroToggleBtn)
 
-        deviceTypeBtn = TextView(context).apply {
-            text = "键鼠"
+        volumeShortcutBtn = TextView(context).apply {
+            text = "音量键"
             setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_SP)
             setTextColor(COLOR_TEXT_PRIMARY)
             textSize = 12f
@@ -336,14 +361,18 @@ class PhoneRemotePanel(
             gravity = Gravity.CENTER
             maxLines = 1
             background = pillDrawable(UiTheme.buttonFillColor(), dp(13))
-            setPadding(dp(9), 0, dp(9), 0)
+            setPadding(dp(3), 0, dp(3), 0)
             layoutParams = LayoutParams(
                 dp(48),
                 ViewGroup.LayoutParams.MATCH_PARENT
             ).apply { marginEnd = dp(5) }
-            setOnClickListener { onOpenDeviceType() }
+            setOnClickListener { onSelectVolumeKeyMode(this) }
+            setOnLongClickListener {
+                onOpenDeviceType()
+                true
+            }
         }
-        topBar.addView(deviceTypeBtn)
+        topBar.addView(volumeShortcutBtn)
 
         topBar.addView(SettingsGearButton(context).apply {
             contentDescription = "设置"
@@ -603,8 +632,6 @@ class PhoneRemotePanel(
             }
         } else compactTitle
         statusText.contentDescription = title
-        deviceTypeBtn.text = shortType
-        deviceTypeBtn.contentDescription = "设备类型：$deviceTypeShortLabel"
         landscapeStatusDot.background = circleDrawable(dotColor)
         landscapeStatusText.text = compactTitle
         customGamepadView.setNativeMode(shortType == "手柄")
@@ -615,6 +642,7 @@ class PhoneRemotePanel(
     }
 
     fun updateVolumeKeyHint(mode: VolumeKeyMode) {
+        volumeShortcutBtn.contentDescription = "音量键：${mode.label}，点按设置，长按切换设备类型"
         volBindHintText.text = "音量键：${mode.shortLabel}"
         volBindHintText.contentDescription = "手机音量键：${mode.label}，点击选择"
         presenterVolModeBtn?.let { btn ->
@@ -778,7 +806,7 @@ class PhoneRemotePanel(
         isLandscapeMode = landscape
         if (isGamepadFullscreen) return
         if (landscape) {
-            setPadding(landscapeLeftPaddingPx(), dp(8), landscapeRightPaddingPx(), dp(5))
+            applyLandscapeKeyboardPadding()
             topBar.visibility = View.GONE
             tabBar.visibility = View.GONE
             landscapeTopBar.visibility = View.VISIBLE
@@ -1820,6 +1848,8 @@ class PhoneRemotePanel(
     private fun buildLandscapeKeyboardView(): View {
         val keyGapPx = dp(2)
         val splitRoot = LinearLayout(context).apply {
+            // A physical QWERTY layout (and the left wheel) must not mirror in an RTL locale.
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             orientation = HORIZONTAL
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1847,7 +1877,7 @@ class PhoneRemotePanel(
             } else {
                 borderedRectDrawable(Color.parseColor("#0D131F"), Color.parseColor("#1E293B"), dp(12))
             }
-            setPadding(dp(10), dp(3), dp(3), dp(3))
+            setPadding(0, dp(3), dp(3), dp(3))
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
         }
 

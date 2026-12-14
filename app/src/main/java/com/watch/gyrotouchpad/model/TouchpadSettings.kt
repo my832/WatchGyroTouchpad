@@ -43,7 +43,7 @@ enum class VolumeKeyMode(val label: String, val shortLabel: String) {
     OFF("系统默认", "系统"),
     PC_VOLUME("控制电脑音量", "音量"),
     PPT_SLIDES("PPT 翻页", "PPT"),
-    MOUSE_BUTTONS("音量加左键 · 音量减右键", "鼠标")
+    MOUSE_BUTTONS("音量＋ 左键 · 音量－ 右键", "鼠标")
 }
 
 enum class UiStyle(
@@ -80,7 +80,7 @@ data class TouchpadSettings(
     val vibrationLevel: VibrationLevel = VibrationLevel.MEDIUM,
     val keySoundEnabled: Boolean = false,
     val pauseGyroWhileTyping: Boolean = true,
-    val volumeKeyMode: VolumeKeyMode = VolumeKeyMode.PC_VOLUME,
+    val volumeKeyMode: VolumeKeyMode = VolumeKeyMode.OFF,
     val hidDeviceType: HidDeviceType = HidDeviceType.COMBO_KB_MOUSE,
     val uiStyle: UiStyle = UiStyle.CLASSIC_DARK
 ) {
@@ -105,7 +105,13 @@ class SettingsRepository(context: Context) {
 
     fun load(): TouchpadSettings {
         val vib = enumOrDefault(prefs.getString(KEY_VIBRATION_LEVEL, VibrationLevel.MEDIUM.name), VibrationLevel.MEDIUM)
-        val volMode = enumOrDefault(prefs.getString(KEY_VOLUME_KEY_MODE, VolumeKeyMode.PC_VOLUME.name), VolumeKeyMode.PC_VOLUME)
+        // Preserve the implicit PC-volume default for upgrades. Pin it once so completing
+        // onboarding on a fresh install cannot change the user's local volume behavior.
+        if (!prefs.contains(KEY_VOLUME_KEY_MODE)) {
+            val initial = if (hasCompletedOnboarding()) VolumeKeyMode.PC_VOLUME else VolumeKeyMode.OFF
+            prefs.edit().putString(KEY_VOLUME_KEY_MODE, initial.name).apply()
+        }
+        val volMode = enumOrDefault(prefs.getString(KEY_VOLUME_KEY_MODE, null), VolumeKeyMode.OFF)
         val devType = enumOrDefault(prefs.getString(KEY_HID_DEVICE_TYPE, HidDeviceType.COMBO_KB_MOUSE.name), HidDeviceType.COMBO_KB_MOUSE)
         if (!prefs.getBoolean("space_dark_default_v4102", false)) {
             prefs.edit().putString(KEY_UI_STYLE, UiStyle.CLASSIC_DARK.name)

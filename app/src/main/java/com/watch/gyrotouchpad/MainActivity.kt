@@ -64,6 +64,8 @@ import com.watch.gyrotouchpad.model.TouchpadSettings
 import com.watch.gyrotouchpad.model.UiStyle
 import com.watch.gyrotouchpad.model.VibrationLevel
 import com.watch.gyrotouchpad.model.VolumeKeyMode
+import com.watch.gyrotouchpad.model.VolumeKeyRouter
+import com.watch.gyrotouchpad.model.VolumeKeyRouter.Action as VolumeAction
 import com.watch.gyrotouchpad.sensor.GyroMouseController
 import com.watch.gyrotouchpad.ui.OnboardingOverlayView
 import com.watch.gyrotouchpad.ui.PhoneRemotePanel
@@ -100,6 +102,7 @@ class MainActivity : Activity() {
     private var hidServiceBound = false
     private var scanAfterBinding = false
     private var activityResumed = false
+    private val volumeKeys = VolumeKeyRouter()
 
     private val hidObserver = object : BluetoothHidMouseManager.Observer {
         override fun onStateChanged() {
@@ -335,6 +338,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         activityResumed = false
+        volumeKeys.reset()
         super.onPause()
         stopText("已暂停，请核对电脑端最后一个字符")
         touchpadCanvasView.cancelInteraction()
@@ -362,37 +366,39 @@ class MainActivity : Activity() {
         toneGenerator = null
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (settings.volumeKeyMode != VolumeKeyMode.OFF && currentFocus !is EditText) {
-            when (keyCode) {
-                KeyEvent.KEYCODE_VOLUME_UP -> {
-                    if (event?.repeatCount == 0 && settings.volumeKeyMode == VolumeKeyMode.MOUSE_BUTTONS) dispatchLeftClick()
-                    else if (event?.repeatCount == 0) {
-                        val vk = if (settings.volumeKeyMode == VolumeKeyMode.PPT_SLIDES) 0x21 else 0xAF
-                        dispatchKeyTap(vk, 0)
-                    }
-                    triggerFeedback(isLong = false)
-                    return true
-                }
-                KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                    if (event?.repeatCount == 0 && settings.volumeKeyMode == VolumeKeyMode.MOUSE_BUTTONS) dispatchRightClick()
-                    else if (event?.repeatCount == 0) {
-                        val vk = if (settings.volumeKeyMode == VolumeKeyMode.PPT_SLIDES) 0x22 else 0xAE
-                        dispatchKeyTap(vk, 0)
-                    }
-                    triggerFeedback(isLong = false)
-                    return true
-                }
-            }
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val up = when (event.keyCode) {
+            KeyEvent.KEYCODE_VOLUME_UP -> true
+            KeyEvent.KEYCODE_VOLUME_DOWN -> false
+            else -> return super.dispatchKeyEvent(event)
         }
-        return super.onKeyDown(keyCode, event)
-    }
+        if (event.action == KeyEvent.ACTION_UP) {
+            return volumeKeys.release(up, event.downTime) || super.dispatchKeyEvent(event)
+        }
+        if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
 
-    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
-        if (settings.volumeKeyMode != VolumeKeyMode.OFF && currentFocus !is EditText &&
-            (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
-        ) return true
-        return super.onKeyUp(keyCode, event)
+        val controlPage = when (currentPage) {
+            ScreenPage.HOME, ScreenPage.TOUCHPAD, ScreenPage.WATCH_REMOTE -> true
+            else -> false
+        }
+        val action = volumeKeys.down(
+            up, event.downTime, event.repeatCount, settings.volumeKeyMode, settings.hidDeviceType,
+            active = controlPage && activityResumed && hasWindowFocus() &&
+                onboardingOverlay?.visibility != View.VISIBLE && currentFocus !is EditText && textJob == null,
+            connected = hidState is HidConnectionState.Connected
+        )
+        when (action) {
+            VolumeAction.PASS -> return super.dispatchKeyEvent(event)
+            VolumeAction.CONSUME -> return true
+            VolumeAction.LEFT_CLICK -> dispatchLeftClick()
+            VolumeAction.RIGHT_CLICK -> dispatchRightClick()
+            VolumeAction.VOLUME_UP -> dispatchKeyTap(0xAF, 0)
+            VolumeAction.VOLUME_DOWN -> dispatchKeyTap(0xAE, 0)
+            VolumeAction.PREVIOUS_SLIDE -> dispatchKeyTap(0x21, 0)
+            VolumeAction.NEXT_SLIDE -> dispatchKeyTap(0x22, 0)
+        }
+        triggerFeedback(isLong = false)
+        return true
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
