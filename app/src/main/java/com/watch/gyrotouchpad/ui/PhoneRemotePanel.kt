@@ -134,20 +134,48 @@ class PhoneRemotePanel(
     private fun landscapeRightPaddingPx(): Int = maxOf(dp(14), safeRightInsetPx + dp(4))
 
     private fun applyLandscapeKeyboardPadding() {
-        // Extend hit testing above/below the camera, not the width of the visible grip.
-        val railWidth = leftEdge.wheelHitWidthPx(density)
-        landscapeScrollWheel?.let { wheel ->
-            if (wheel.layoutParams.width != railWidth) {
-                wheel.layoutParams = wheel.layoutParams.apply { width = railWidth }
-            }
-        }
-        val keyRight = (landscapeRightPaddingPx() - rightEdge.protectedPx).coerceAtLeast(0)
-        keyboardLandscapeView.setPadding(0, 0, keyRight, 0)
+        landscapeScrollWheel?.setRailEdge(leftEdge)
+        // Keys and mini-pad controls handle camera collisions row by row in the same layout pass.
+        keyboardLandscapeView.setPadding(0, 0, (dp(14) - rightEdge.protectedPx).coerceAtLeast(0), 0)
+        landscapeBoard.requestLayout()
+        landscapeTouchpadContainer.requestLayout()
         landscapeTopBar.setPadding(
-            maxOf(dp(10), leftEdge.toolbarInsetPx + dp(8)), 0,
-            maxOf(dp(22), rightEdge.toolbarInsetPx + dp(12)), 0
+            maxOf(dp(10), leftEdge.clearance(0, dp(50), leftEdge.protectedPx, dp(8))), 0,
+            maxOf(dp(22), rightEdge.clearance(0, dp(50), rightEdge.protectedPx, dp(12))), 0
         )
         setPadding(leftEdge.protectedPx, dp(8), rightEdge.protectedPx, dp(5))
+    }
+
+    private lateinit var landscapeBoard: LinearLayout
+
+    /** Each direct child spans the full column. Only remeasure the rows crossing a real cutout. */
+    private inner class LandscapeColumn(context: Context) : LinearLayout(context) {
+        private val origin = IntArray(2)
+        private val gap = dp(LandscapeEdge.KEY_GAP_DP)
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            super.onLayout(changed, left, top, right, bottom)
+            if (leftEdge.holes.isEmpty() && rightEdge.holes.isEmpty()) return
+            getLocationInWindow(origin)
+            // Mini-pad slide-in translates its drawing, not its final hit targets.
+            val x = origin[0] - translationX.roundToInt()
+            val fromLeft = x + paddingLeft
+            val fromRight = rootView.width - x - width + paddingRight
+            for (i in 0 until childCount) {
+                val row = getChildAt(i)
+                if (row.visibility == GONE || row.height <= 0) continue
+                val y0 = origin[1] + row.top
+                val y1 = origin[1] + row.bottom
+                val l = paddingLeft + leftEdge.clearance(y0, y1, fromLeft, gap)
+                val r = width - paddingRight - rightEdge.clearance(y0, y1, fromRight, gap)
+                if (l >= r || (row.left == l && row.right == r)) continue
+                row.measure(
+                    MeasureSpec.makeMeasureSpec(r - l, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(row.height, MeasureSpec.EXACTLY)
+                )
+                row.layout(l, row.top, r, row.bottom)
+            }
+        }
     }
 
     // 触控板 3D 滚轮 & 横屏键盘左侧滚轮
@@ -254,11 +282,20 @@ class PhoneRemotePanel(
                     waterfallRight = 0
                 }
                 val rects = cutout?.boundingRects.orEmpty()
-                val widthPx = resources.displayMetrics.widthPixels
-                val leftTop = rects.filter { it.left < cutoutLeft }.minOfOrNull { it.top }
-                val rightTop = rects.filter { it.right > widthPx - cutoutRight }.minOfOrNull { it.top }
-                val left = LandscapeEdge.resolve(leftBar, waterfallLeft, cutoutLeft, leftTop, dp(50))
-                val right = LandscapeEdge.resolve(rightBar, waterfallRight, cutoutRight, rightTop, dp(50))
+                // DisplayMetrics.widthPixels may already exclude the camera strip. The directional
+                // cutout depth is measured from the actual window edge, not that reduced width.
+                val leftRect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cutout?.boundingRectLeft
+                } else rects.minByOrNull { it.left }
+                val rightRect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cutout?.boundingRectRight
+                } else rects.maxByOrNull { it.right }
+                val left = LandscapeEdge.resolve(leftBar, waterfallLeft, cutoutLeft,
+                    listOfNotNull(leftRect?.let { EdgeHole(it.left, it.right, it.top, it.bottom) }))
+                val right = LandscapeEdge.resolve(rightBar, waterfallRight, cutoutRight,
+                    listOfNotNull(rightRect?.let {
+                        EdgeHole((cutoutRight - it.width()).coerceAtLeast(0), cutoutRight, it.top, it.bottom)
+                    }))
                 var changed = left != leftEdge || right != rightEdge
                 leftEdge = left
                 rightEdge = right
@@ -1956,13 +1993,14 @@ class PhoneRemotePanel(
             keyboardRail = true
         ).apply {
             scrollSensitivity = this@PhoneRemotePanel.scrollSensitivity
+            setRailEdge(leftEdge)
             contentDescription = "竖向滚轮，上下滑动滚屏，轻点鼠标中键"
-            layoutParams = LayoutParams(leftEdge.wheelHitWidthPx(density), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+            layoutParams = LayoutParams(LandscapeEdge.wheelWidthPx(density), ViewGroup.LayoutParams.MATCH_PARENT).apply {
                 marginEnd = dp(LandscapeEdge.KEY_GAP_DP)
             }
         }.also { splitRoot.addView(it) }
 
-        val board = LinearLayout(context).apply {
+        val board = LandscapeColumn(context).apply {
             orientation = VERTICAL
             background = if (UiTheme.isGlassActive) {
                 pillDrawable(COLOR_SURFACE, dp(14))
@@ -2175,6 +2213,7 @@ class PhoneRemotePanel(
         )
         r6.addView(r6Right)
         board.addView(r6)
+        landscapeBoard = board
         splitRoot.addView(board)
         updateModButtonsUi()
 
@@ -2227,7 +2266,7 @@ class PhoneRemotePanel(
             }
         }
         splitRoot.addView(landscapeTouchpadDivider)
-        landscapeTouchpadContainer = LinearLayout(context).apply {
+        landscapeTouchpadContainer = LandscapeColumn(context).apply {
             orientation = VERTICAL
             visibility = View.GONE
             background = borderedRectDrawable(Color.parseColor("#0D131F"), Color.parseColor("#1E293B"), dp(14))

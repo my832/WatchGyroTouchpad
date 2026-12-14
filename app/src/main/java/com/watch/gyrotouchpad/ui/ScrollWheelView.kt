@@ -38,7 +38,35 @@ class ScrollWheelView(
             }
         }
 
-    private var edgePoints: FloatArray? = null
+    private var railEdge = LandscapeEdge()
+    private val railOrigin = IntArray(2)
+    private val notches = ArrayList<android.graphics.Rect>()
+
+    internal fun setRailEdge(edge: LandscapeEdge) {
+        if (railEdge == edge) return
+        railEdge = edge
+        requestLayout()
+        invalidate()
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (!keyboardRail) return
+        notches.clear()
+        if (railEdge.holes.isNotEmpty()) {
+            getLocationInWindow(railOrigin)
+            val gap = (dp(2f) + .5f).toInt()
+            for (hole in railEdge.holes) {
+                if (hole.near >= railOrigin[0] + width || hole.far <= railOrigin[0]) continue
+                val y0 = (hole.top - gap - railOrigin[1]).coerceAtLeast(0)
+                val y1 = (hole.bottom + gap - railOrigin[1]).coerceAtMost(height)
+                if (y0 < y1) notches.add(android.graphics.Rect(0, y0, width, y1))
+            }
+        }
+        // A rotation can move the notch even when this view's size never changes.
+        invalidate()
+    }
+
     private val housingRect = RectF()
     private val drumRect = RectF()
 
@@ -74,22 +102,8 @@ class ScrollWheelView(
         val top = dp(1f)
         val bottom = h - dp(1f)
         if (keyboardRail) {
-            val x = LandscapeEdge.trackLeftPx(w, density)
-            val right = x + dp(LandscapeEdge.TRACK_DP.toFloat())
-            housingRect.set(x + dp(.5f), top, right - dp(.5f), bottom)
-            drumRect.set(x + dp(2.25f), dp(13f), right - dp(2.25f), h - dp(13f))
-
-            // The sensor-side area remains swipeable. Subtle texture, never a stretched block.
-            val extra = (w - dp(LandscapeEdge.HIT_DP.toFloat())).coerceAtLeast(0f)
-            val cols = (extra / dp(13f)).toInt()
-            val rows = (h / dp(17f)).toInt()
-            edgePoints = if (cols == 0 || rows == 0) null else FloatArray(cols * rows * 2).also { pts ->
-                var i = 0
-                for (col in 0 until cols) for (row in 0 until rows) {
-                    pts[i++] = extra * (col + .5f) / cols
-                    pts[i++] = h * (row + .5f) / rows
-                }
-            }
+            housingRect.set(dp(.5f), top, w - dp(.5f), bottom)
+            drumRect.set(dp(2.25f), dp(13f), w - dp(2.25f), h - dp(13f))
         } else {
             housingRect.set(dp(1f), top, w - dp(1f), bottom)
             val drumPadX = if (embeddedInBar) dp(8f) else dp(9f)
@@ -133,6 +147,7 @@ class ScrollWheelView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (notches.any { it.contains(event.x.toInt(), event.y.toInt()) }) return false
                 parent?.requestDisallowInterceptTouchEvent(true)
                 lastY = event.y
                 accum = 0f
@@ -182,10 +197,10 @@ class ScrollWheelView(
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
 
-        edgePoints?.let { pts ->
-            ridgePaint.strokeWidth = dp(1.7f)
-            ridgePaint.color = if (isPressed) 0x6638bdf8 else 0x54526e90
-            canvas.drawPoints(pts, ridgePaint)
+        // Split the grip only over the camera. The clear sections share one scroll gesture.
+        if (notches.isNotEmpty()) {
+            canvas.save()
+            for (i in notches.indices) canvas.clipOutRect(notches[i])
         }
         if (!embeddedInBar) {
             val outerRadius = dp(if (keyboardRail) 7.5f else 16f)
@@ -254,5 +269,6 @@ class ScrollWheelView(
         val arrowX = if (keyboardRail) housingRect.centerX() else width * 0.5f
         canvas.drawText("▲", arrowX, topArrowY, arrowPaint)
         canvas.drawText("▼", arrowX, botArrowY, arrowPaint)
+        if (notches.isNotEmpty()) canvas.restore()
     }
 }
